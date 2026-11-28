@@ -25,7 +25,10 @@ latency, false flags on healthy windows, telemetry status, and raw scores.
 Capacity experiments report achieved and successful request rates, p50/p95/p99
 latency, HTTP status counts, generator drops, and per-process CPU and memory.
 A short run checks the workflow. Use repeated sustained runs to draw capacity
-conclusions and state the latency and error budget used to pick a limit.
+conclusions. The capacity report identifies the highest tested target meeting
+the latency and error budget, with at least 95% of the target traffic achieved
+and zero generator drops. Adjust the budget with `--p95-budget-ms` and
+`--error-budget`.
 
 ## Recovery comparison
 
@@ -94,3 +97,13 @@ docker run --rm --mount "type=bind,source=$(Join-Path (Get-Location) 'runs'),tar
 The benchmark needs local TCP connectivity inside the container. Linux system
 call profiles additionally require a container environment that permits
 tracing. Use untraced Docker runs for capacity measurements.
+
+## Kubernetes verification
+
+The GitHub workflow creates a dedicated Kind cluster named
+`self-healing-benchmark` and runs `python -m benchmark.kube_smoke` against that
+context. The test requires dynamic volume provisioning and one replica per
+service. It verifies that the controller replaces the Payment pod, the
+application returns to its error and latency budget, preexisting order and
+payment records survive, and replaying the payment key returns the saved
+result. The workflow publishes the recovery audit and verification output.

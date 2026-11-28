@@ -14,18 +14,25 @@ CONTEXT = "kind-self-healing-benchmark"
 IMAGE = "self-healing-benchmark:ci"
 
 HTTP_SCRIPT = """
-import json, sys
-from urllib.error import HTTPError
+import json, sys, time
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 url, method, payload = sys.argv[1:]
 data = payload.encode() if payload else None
 headers = {'Content-Type': 'application/json'} if data else {}
 if '/payments' in url and data:
     headers['Idempotency-Key'] = json.loads(payload)['payment_id']
-try:
-    response = urlopen(Request(url, data=data, method=method, headers=headers), timeout=4)
-except HTTPError as error:
-    response = error
+for attempt in range(20):
+    try:
+        response = urlopen(Request(url, data=data, method=method, headers=headers), timeout=4)
+        break
+    except HTTPError as error:
+        response = error
+        break
+    except URLError as error:
+        if not isinstance(error.reason, ConnectionRefusedError) or attempt == 19:
+            raise
+        time.sleep(0.25)
 with response:
     print(json.dumps({'status': response.code, 'body': response.read().decode()}))
 """
@@ -108,7 +115,10 @@ def application_sample():
     health = ApplicationHealth("http://payment-service:8000/metrics", interval=3)
 
     def fetch(url, timeout):
-        status, body = call("payment-service", "/metrics")
+        try:
+            status, body = call("payment-service", "/metrics")
+        except (subprocess.SubprocessError, ValueError) as exc:
+            raise OSError("Could not sample application metrics in the test cluster") from exc
         if status != 200:
             raise OSError(f"Application metrics returned {status}")
         return io.BytesIO(body.encode())

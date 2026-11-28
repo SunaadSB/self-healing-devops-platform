@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import hashlib
 import json
 import math
 import shutil
@@ -209,6 +210,36 @@ def summarize(records):
     return scores
 
 
+def capacity_summary(records, max_p95_ms, max_error_ratio):
+    stages = []
+    for record in records:
+        workload = record["workload"]
+        target = workload["target_requests_per_second"]
+        if not target:
+            continue
+        stage = {
+            "target_requests_per_second": target,
+            "qualifies": (
+                workload["p95_ms"] is not None
+                and workload["p95_ms"] <= max_p95_ms
+                and workload["error_ratio"] <= max_error_ratio
+                and workload["achieved_requests_per_second"] >= 0.95 * target
+                and not workload["generator_dropped"]
+            ),
+        }
+        stages.append(stage)
+    return {
+        "p95_budget_ms": max_p95_ms,
+        "error_ratio_budget": max_error_ratio,
+        "minimum_achieved_fraction": 0.95,
+        "highest_qualified_target_rps": max(
+            (stage["target_requests_per_second"] for stage in stages if stage["qualifies"]),
+            default=None,
+        ),
+        "stages": stages,
+    }
+
+
 async def recovery_trial(experiment, record, report, enabled):
     name = "stuck_with_recovery" if enabled else "stuck_without_recovery"
     record(await experiment.collect(5, "healthy", name, 1))
@@ -282,6 +313,7 @@ async def run(args):
             elif args.capacity:
                 for index, rate in enumerate(args.capacity):
                     record(await experiment.collect(rate, "sustained", "capacity", index + 1))
+                report["capacity"] = capacity_summary(records, args.p95_budget_ms, args.error_budget)
             else:
                 for index in range(args.training_windows):
                     rate = (2, 4, 8, 4)[index % 4]
@@ -293,6 +325,8 @@ async def run(args):
                     ])
                     for service in lab.urls
                 }
+                training = json.dumps(records, sort_keys=True, allow_nan=False).encode()
+                report["training_data_sha256"] = hashlib.sha256(training).hexdigest()
                 for repetition in range(1, args.repetitions + 1):
                     for scenario in args.scenarios:
                         for index, rate in enumerate(TRAFFIC):
@@ -335,6 +369,8 @@ def main():
     mode.add_argument("--capacity", type=int, nargs="+", metavar="RPS")
     mode.add_argument("--recovery", action="store_true", help="Compare a stuck process with and without a local restart")
     parser.add_argument("--strace", action="store_true", help="Profile one Linux capacity rate separately")
+    parser.add_argument("--p95-budget-ms", type=float, default=200)
+    parser.add_argument("--error-budget", type=float, default=0.01)
     args = parser.parse_args()
     if not (1 <= args.seconds <= 300 and 1 <= args.repetitions <= 30):
         parser.error("seconds must be 1–300 and repetitions 1–30")
@@ -348,6 +384,8 @@ def main():
         parser.error("strace requires Linux, the strace executable, and exactly one capacity rate")
     if len(set(args.scenarios)) != len(args.scenarios):
         parser.error("choose each scenario at most once")
+    if not (math.isfinite(args.p95_budget_ms) and args.p95_budget_ms > 0 and 0 <= args.error_budget <= 1):
+        parser.error("capacity budgets require positive finite latency and an error ratio between 0 and 1")
     try:
         verify_loopback()
     except OSError as exc:

@@ -16,6 +16,12 @@ class Counters:
     downstream_requests: float = 0
     orders_confirmed: float = 0
     orders_failed: float = 0
+    payment_calls: float = 0
+    payment_errors: float = 0
+    payment_duration: float = 0
+    user_calls: float = 0
+    user_errors: float = 0
+    user_duration: float = 0
 
 
 def parse_metrics(text):
@@ -35,6 +41,18 @@ def parse_metrics(text):
                 counters.duration += sample.value
             if sample.name == "downstream_requests_total":
                 counters.downstream_requests += sample.value
+                target = sample.labels.get("dependency")
+                if target in {"user-service", "payment-service"}:
+                    prefix = target.split("-")[0]
+                    calls, errors = f"{prefix}_calls", f"{prefix}_errors"
+                    setattr(counters, calls, getattr(counters, calls) + sample.value)
+                    if sample.labels.get("outcome") in {"timeout", "server_error", "connection_error"}:
+                        setattr(counters, errors, getattr(counters, errors) + sample.value)
+            if sample.name == "downstream_request_duration_seconds_sum":
+                target = sample.labels.get("dependency")
+                if target in {"user-service", "payment-service"}:
+                    name = target.split("-")[0] + "_duration"
+                    setattr(counters, name, getattr(counters, name) + sample.value)
             if sample.name == "order_outcomes_total":
                 if sample.labels.get("outcome") == "confirmed":
                     counters.orders_confirmed += sample.value
@@ -68,6 +86,15 @@ def window(before, after, seconds):
     if not requests:
         return {"state": "idle", "request_rate": 0}
     orders = changes["orders_confirmed"] + changes["orders_failed"]
+    dependencies = {}
+    for name in ("user", "payment"):
+        count = changes[f"{name}_calls"]
+        if count:
+            dependencies[name + "-service"] = {
+                "calls": count,
+                "failure_ratio": changes[f"{name}_errors"] / count,
+                "mean_latency_seconds": changes[f"{name}_duration"] / count,
+            }
     return {
         "state": "ready",
         "requests": requests,
@@ -77,4 +104,5 @@ def window(before, after, seconds):
         "mean_latency_seconds": changes["duration"] / requests,
         "downstream_requests": changes["downstream_requests"],
         "order_completion_ratio": changes["orders_confirmed"] / orders if orders else None,
+        "dependencies": dependencies,
     }

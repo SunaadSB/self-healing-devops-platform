@@ -61,6 +61,7 @@ jobs:
               for name, result in live["detectors"].items()
           }))
           print("Capacity:", json.dumps([record["workload"] for record in capacity["records"]]))
+          print("Capacity budget:", json.dumps(capacity["capacity"]))
           print("Recovery:", json.dumps(recovery["recovery"]))
           for rate in (0, 15, 70):
               result = json.loads(Path(f"runs/syscalls-{rate}/report.json").read_text())
@@ -89,6 +90,11 @@ jobs:
         with:
           cluster_name: self-healing-benchmark
       - run: docker build -f benchmark/Dockerfile -t self-healing-benchmark:ci .
+      - name: Run the Docker benchmark image
+        run: |
+          mkdir -p runs
+          docker run --rm --mount "type=bind,source=$PWD/runs,target=/runs" self-healing-benchmark:ci --output /runs/docker --seconds 2 --capacity 5
+          test -s runs/docker/report.json
       - run: kind load docker-image self-healing-benchmark:ci --name self-healing-benchmark
       - run: python -m benchmark.kube_smoke runs/kubernetes/recovery.json
       - name: Inspect dedicated test cluster
@@ -101,4 +107,6 @@ jobs:
         if: always()
         with:
           name: kubernetes-recovery-evidence
-          path: runs/kubernetes/
+          path: |
+            runs/kubernetes/
+            runs/docker/report.json

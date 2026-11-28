@@ -1,5 +1,5 @@
 from benchmark.detectors import DETECTORS, DetectorSet
-from benchmark.run import summarize
+from benchmark.run import capacity_summary, summarize
 from benchmark.syscalls import read_summary
 from benchmark.telemetry import Counters, parse_metrics, window
 from services.storage import SQLiteRecords
@@ -15,12 +15,20 @@ http_requests_total{route="/metrics",status="200"} 100
 # TYPE http_request_duration_seconds histogram
 http_request_duration_seconds_sum{route="/payments"} 3
 http_request_duration_seconds_sum{route="/health/ready"} 20
+# TYPE downstream_requests_total counter
+downstream_requests_total{dependency="payment-service",outcome="success"} 4
+downstream_requests_total{dependency="payment-service",outcome="timeout"} 1
+# TYPE downstream_request_duration_seconds histogram
+downstream_request_duration_seconds_sum{dependency="payment-service"} 2
 """)
     values = window(Counters(), sample, 5)
     assert values["request_rate"] == 3
     assert values["client_error_ratio"] == 3 / 15
     assert values["server_error_ratio"] == 2 / 15
     assert values["mean_latency_seconds"] == 3 / 15
+    assert values["dependencies"]["payment-service"] == {
+        "calls": 5, "failure_ratio": 0.2, "mean_latency_seconds": 0.4,
+    }
     assert window(sample, Counters(), 5)["state"] == "counter_reset"
     assert window(sample, None, 5)["state"] == "unavailable"
     assert window(sample, sample, 5)["state"] == "idle"
@@ -89,3 +97,14 @@ def test_system_calls_summary_preserves_counts(tmp_path):
     report = read_summary(path)
     assert report["total"] == 60
     assert report["by_syscall"][0] == {"name": "poll", "calls": 35}
+
+
+def test_capacity_rejects_generator_drops_and_slow_windows():
+    good = {"p95_ms": 100, "error_ratio": 0, "achieved_requests_per_second": 98, "generator_dropped": 0}
+    workloads = [
+        {**good, "target_requests_per_second": 50},
+        {**good, "target_requests_per_second": 70, "generator_dropped": 1},
+        {**good, "target_requests_per_second": 100, "p95_ms": 250},
+    ]
+    result = capacity_summary([{"workload": value} for value in workloads], 200, 0.01)
+    assert result["highest_qualified_target_rps"] == 50
