@@ -45,8 +45,14 @@ The legacy Kubernetes pipeline separately discards recommendations older than
 three minutes and records action claims in `logs/pipeline_recovery.sqlite3`.
 Its cooldown and claim history survive a CLI restart. A restart with an
 unknown outcome blocks another attempt for that service. Check the rollout
-and audit record before resolving that claim. The local benchmark's
-application-health verification does not run in the legacy Kubernetes path.
+and audit record before resolving that claim. Pipeline-driven recovery
+requires `RECOVERY_USER_SERVICE_METRICS_URL`, `RECOVERY_ORDER_SERVICE_METRICS_URL`,
+or `RECOVERY_PAYMENT_SERVICE_METRICS_URL` for the selected service. Point it at
+the deployment's application `/metrics` endpoint. The pipeline checks for a
+current fault and requires two healthy application windows after the rollout,
+with at least five application requests in each window. Keep this mode
+disabled until the target and thresholds have been validated for your
+environment.
 
 ## Linux system-call profiling
 

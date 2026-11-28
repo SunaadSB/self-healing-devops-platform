@@ -21,13 +21,12 @@ else:
     from recovery_state import RecoveryState
 
 ROOT = Path(__file__).resolve().parents[1]
-VENV_PYTHON = ROOT / ".venv" / "Scripts" / "python.exe"
-ML_PYTHON = ROOT / ".venv-ml" / "Scripts" / "python.exe"
+VENV_PYTHON = Path(os.getenv("SELF_HEALING_PYTHON", sys.executable))
+ML_PYTHON = Path(os.getenv("SELF_HEALING_ML_PYTHON", sys.executable))
 
 COLLECTOR = ROOT / "ml" / "collect_dataset.py"
 DETECTOR = ROOT / "ml" / "detect_anomalies_v2.py"
 DECISION_ENGINE = ROOT / "recovery" / "decision_engine.py"
-CONTROLLER = ROOT / "recovery" / "recovery_controller.py"
 
 DATASET = ROOT / "data" / "metrics_dataset_v2.csv"
 ANOMALY_REPORT = ROOT / "data" / "anomaly_report_v2.csv"
@@ -121,6 +120,11 @@ def _run_recovery(execute: bool, authorized: bool) -> list[dict]:
         now = datetime.now(timezone.utc)
         if now - timestamp > RECOMMENDATION_MAX_AGE:
             continue
+        metrics_key = "RECOVERY_" + service.upper().replace("-", "_") + "_METRICS_URL"
+        metrics_url = os.environ.get(metrics_key)
+        if not metrics_url:
+            results.append({"service": service, "status": "failed", "reason": "application_telemetry_not_configured"})
+            continue
         try:
             blocked = state.claim(service, timestamp.timestamp(), now.timestamp(), RECOVERY_COOLDOWN_SECONDS)
         except sqlite3.Error as exc:
@@ -133,9 +137,10 @@ def _run_recovery(execute: bool, authorized: bool) -> list[dict]:
             })
             continue
         command = [
-            str(VENV_PYTHON), str(CONTROLLER),
+            str(VENV_PYTHON), "-m", "recovery.recovery_controller",
             "--service", service,
             "--execute",
+            "--application-metrics-url", metrics_url,
         ]
         if authorized:
             command.append("--authorize")

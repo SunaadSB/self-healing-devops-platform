@@ -77,6 +77,7 @@ def test_authorized_recovery_uses_controller_authorize_flag(monkeypatch, tmp_pat
 
     monkeypatch.setattr(pipeline, "RECOMMENDATIONS", recommendations)
     monkeypatch.setattr(pipeline, "RECOVERY_STATE", tmp_path / "recoveries.sqlite3")
+    monkeypatch.setenv("RECOVERY_USER_SERVICE_METRICS_URL", "http://127.0.0.1:8000/metrics")
 
     captured = []
 
