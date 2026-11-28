@@ -73,7 +73,11 @@ ORDER_OUTCOMES = Counter(
 )
 
 app = FastAPI(title="Order Service", version="0.1.0")
-orders: dict[str, dict] = {}
+orders = {}
+if os.getenv("SELF_HEALING_STORAGE_PATH"):
+    from services.storage import SQLiteRecords
+
+    orders = SQLiteRecords(os.environ["SELF_HEALING_STORAGE_PATH"], ephemeral_processing=True)
 orders_lock = Lock()
 
 

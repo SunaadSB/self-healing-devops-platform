@@ -1,0 +1,51 @@
+name: Live benchmark smoke
+
+on:
+  push:
+    paths:
+      - 'benchmark/**'
+      - 'services/**'
+      - 'tests/test_live_benchmark.py'
+      - '.github/workflows/live-benchmark.yml'
+  pull_request:
+    paths:
+      - 'benchmark/**'
+      - 'services/**'
+      - 'tests/test_live_benchmark.py'
+      - '.github/workflows/live-benchmark.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - run: python -m pip install -r benchmark/requirements.txt pytest
+      - run: python -m pytest -q tests/test_live_benchmark.py
+      - run: python -m benchmark.run --output runs/live --seconds 1 --training-windows 8 --repetitions 1 --scenarios healthy slowdown
+      - run: python -m benchmark.run --output runs/capacity --seconds 2 --capacity 5 15 35
+      - run: python -m benchmark.run --output runs/recovery --seconds 2 --recovery
+      - name: Check end-to-end evidence
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          live = json.loads(Path("runs/live/report.json").read_text())
+          recovery = json.loads(Path("runs/recovery/report.json").read_text())
+          assert live["status"] == recovery["status"] == "completed"
+          assert all(result["incidents_tested"] == 1 for result in live["detectors"].values())
+          assert [trial["verified"] for trial in recovery["recovery"]] == [False, True]
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: live-benchmark-evidence
+          path: |
+            runs/**/report.json
+            runs/**/*.log

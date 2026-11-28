@@ -1,0 +1,91 @@
+from benchmark.detectors import DETECTORS, DetectorSet
+from benchmark.run import summarize
+from benchmark.syscalls import read_summary
+from benchmark.telemetry import Counters, parse_metrics, window
+from services.storage import SQLiteRecords
+
+
+def test_metrics_exclude_scrapes_and_measure_error_classes():
+    sample = parse_metrics("""
+# TYPE http_requests_total counter
+http_requests_total{route="/payments",status="201"} 10
+http_requests_total{route="/payments",status="503"} 2
+http_requests_total{route="/payments",status="400"} 3
+http_requests_total{route="/metrics",status="200"} 100
+# TYPE http_request_duration_seconds histogram
+http_request_duration_seconds_sum{route="/payments"} 3
+http_request_duration_seconds_sum{route="/health/ready"} 20
+""")
+    values = window(Counters(), sample, 5)
+    assert values["request_rate"] == 3
+    assert values["client_error_ratio"] == 3 / 15
+    assert values["server_error_ratio"] == 2 / 15
+    assert values["mean_latency_seconds"] == 3 / 15
+    assert window(sample, Counters(), 5)["state"] == "counter_reset"
+    assert window(sample, None, 5)["state"] == "unavailable"
+    assert window(sample, sample, 5)["state"] == "idle"
+
+
+def test_scores_three_detectors_without_refitting(monkeypatch):
+    monkeypatch.setenv("LOKY_MAX_CPU_COUNT", "1")
+    baseline = [
+        {"server_error_ratio": 0, "mean_latency_seconds": latency / 1000}
+        for latency in range(3, 11)
+    ]
+    detectors = DetectorSet(baseline)
+    fault = {"server_error_ratio": 0.4, "mean_latency_seconds": 0.8}
+    result = detectors.score(fault)
+    assert set(result) == set(DETECTORS)
+    second = detectors.score(fault)
+    assert {name: item["score"] for name, item in result.items()} == {
+        name: item["score"] for name, item in second.items()
+    }
+    assert result["median_mad"]["anomaly"]
+
+
+def test_scorecard_reports_first_alert_per_incident():
+    def record(scenario, fault, time, flagged):
+        return {
+            "scenario": scenario, "fault": fault, "repetition": 1,
+            "started_seconds": time, "ended_seconds": time + 1,
+            "services": {"payment-service": {
+                "detectors": {name: {"anomaly": flagged} for name in DETECTORS},
+            }},
+        }
+
+    stats = summarize([
+        record("healthy", None, 0, True),
+        record("slowdown", "delay:0.06", 5, False),
+        record("slowdown", "delay:0.18", 6, True),
+        record("slowdown", "delay:0.45", 7, True),
+        record("outage", "outage", 10, False),
+        record("missing_telemetry", "missing_telemetry", 15, False),
+    ])
+    for result in stats.values():
+        assert result["healthy_windows_flagged"] == 1
+        assert result["incidents_tested"] == 2
+        assert result["incidents_detected"] == 1
+        assert result["incidents"][0]["delay_seconds"] == 2
+
+
+def test_storage_preserves_completed_records_across_reopen(tmp_path):
+    path = tmp_path / "orders.sqlite3"
+    first = SQLiteRecords(path, ephemeral_processing=True)
+    first["pending"] = {"status": "processing"}
+    first["complete"] = {"status": "confirmed", "payment_id": "payment-1"}
+    current = SQLiteRecords(path, ephemeral_processing=True)
+    assert current.get("pending") is None
+    assert current["complete"] == first["complete"]
+    assert current.pop("complete")["payment_id"] == "payment-1"
+    assert not SQLiteRecords(path)
+
+
+def test_system_calls_summary_preserves_counts(tmp_path):
+    path = tmp_path / "trace.txt"
+    path.write_text(
+        "50.00 0.100 2 35 1 poll\n50.00 0.100 4 25 read\n"
+        "100.00 0.200 3 60 1 total\n", encoding="utf-8",
+    )
+    report = read_summary(path)
+    assert report["total"] == 60
+    assert report["by_syscall"][0] == {"name": "poll", "calls": 35}

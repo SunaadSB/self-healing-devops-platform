@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Self-Healing Benchmark</title>
+<style>
+  :root { color-scheme: dark; font: 16px system-ui; background: #101820; color: #edf2f6; }
+  body { margin: 0 auto; padding: 32px 20px; max-width: 1100px; }
+  h1, h2 { line-height: 1.2; }
+  h2 { margin-top: 36px; font-size: 1.15rem; }
+  #status { color: #b7cbd7; }
+  canvas { width: 100%; height: 240px; background: #161f28; border-radius: 6px; }
+  section { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; text-align: left; font-size: .9rem; }
+  th, td { padding: 9px 12px; border-bottom: 1px solid #344452; }
+  th { color: #b7cbd7; }
+  .fault { color: #ffad9c; }
+  .alert { color: #f7d16d; }
+</style>
+<main>
+  <h1>Self-Healing Benchmark</h1>
+  <p id="status" role="status">Waiting for the run</p>
+  <h2>Achieved request rate by window</h2>
+  <canvas id="chart" aria-label="Achieved requests per second. Fault windows are shaded red. Exact values appear in the timeline."></canvas>
+  <section>
+    <h2>Detector comparison</h2>
+    <table><thead><tr><th>Detector</th><th>Incidents detected</th><th>Healthy windows flagged</th></tr></thead><tbody id="detectors"></tbody></table>
+  </section>
+  <section>
+    <h2>Recovery trials</h2>
+    <table><thead><tr><th>Trial</th><th>Restart requested</th><th>Symptom cleared</th><th>Records preserved</th><th>Verified in</th></tr></thead><tbody id="recovery"></tbody></table>
+  </section>
+  <section>
+    <h2>Timeline</h2>
+    <table><thead><tr><th>Time</th><th>Scenario</th><th>Fault</th><th>Target / Achieved RPS</th><th>p95</th><th>Errors</th><th>Payment alerts</th></tr></thead><tbody id="timeline"></tbody></table>
+  </section>
+</main>
+<script>
+  const fixed = (number, digits = 1) => number == null ? "—" : number.toFixed(digits);
+  const label = value => value?.replaceAll("_", " ") || "—";
+  const yes = value => value == null ? "—" : value ? "Yes" : "No";
+  function rows(id, values) {
+    const fragment = document.createDocumentFragment();
+    for (const row of values) {
+      const tr = document.createElement("tr");
+      for (const value of row) {
+        const td = document.createElement("td");
+        td.textContent = value;
+        tr.append(td);
+      }
+      fragment.append(tr);
+    }
+    document.getElementById(id).replaceChildren(fragment);
+  }
+  function chart(records) {
+    const canvas = document.getElementById("chart"), ratio = devicePixelRatio || 1;
+    const width = canvas.clientWidth, height = canvas.clientHeight, pad = 25;
+    canvas.width = width * ratio;
+    canvas.height = height * ratio;
+    const ctx = canvas.getContext("2d");
+    ctx.scale(ratio, ratio);
+    const max = Math.max(1, ...records.map(record => record.workload.achieved_requests_per_second));
+    const end = Math.max(1, records.at(-1)?.ended_seconds ?? 0);
+    const x = time => pad + time / end * (width - 2 * pad);
+    const y = rate => height - pad - rate / max * (height - 2 * pad);
+    for (const record of records.filter(record => record.fault)) {
+      const start = x(record.started_seconds);
+      ctx.fillStyle = "rgba(216, 89, 65, .23)";
+      ctx.fillRect(start, pad, x(record.ended_seconds) - start, height - 2 * pad);
+    }
+    ctx.fillStyle = "#b7cbd7";
+    ctx.font = "12px system-ui";
+    ctx.fillText(max.toFixed(1) + " RPS", pad, 17);
+    ctx.fillText("0", pad, height - 7);
+    ctx.fillText(end.toFixed(0) + " s", width - 52, height - 7);
+    ctx.strokeStyle = "#70d7d1";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    records.forEach((record, index) => {
+      const point = [x(record.ended_seconds), y(record.workload.achieved_requests_per_second)];
+      if (index) ctx.lineTo(...point);
+      else ctx.moveTo(...point);
+    });
+    ctx.stroke();
+  }
+  async function refresh() {
+    const status = document.getElementById("status");
+    try {
+      const report = await fetch("/api/benchmark", {cache: "no-store"}).then(response => response.json());
+      status.textContent = report.run_id ? `Run ${report.run_id} · ${report.status}` : "Waiting for the run";
+      chart(report.records);
+      rows("detectors", Object.entries(report.detectors || {}).map(([name, score]) => [
+        label(name), `${score.incidents_detected} / ${score.incidents_tested}`,
+        `${score.healthy_windows_flagged} / ${score.healthy_windows_scored}`
+      ]));
+      rows("recovery", (report.recovery || []).map(trial => [
+        label(trial.scenario), trial.restart_requested_at ? "Yes" : "No",
+        yes(trial.symptom_cleared), yes(trial.records_preserved),
+        trial.verified ? fixed(trial.seconds_to_verified_recovery) + " s" : "Unverified"
+      ]));
+      rows("timeline", [...report.records].reverse().map(record => {
+        const workload = record.workload, payment = record.services["payment-service"];
+        const alerts = Object.entries(payment.detectors || {}).filter(([, result]) => result.anomaly);
+        return [
+          fixed(record.ended_seconds) + " s", `${label(record.scenario)} · ${record.phase}`, label(record.fault),
+          `${workload.target_requests_per_second} / ${fixed(workload.achieved_requests_per_second)}`,
+          workload.p95_ms == null ? "—" : fixed(workload.p95_ms) + " ms",
+          workload.error_ratio == null ? "—" : fixed(workload.error_ratio * 100) + "%",
+          payment.state === "ready" ? alerts.map(([name]) => label(name)).join(", ") || "—" : label(payment.state)
+        ];
+      }));
+    } catch {
+      status.textContent = "Benchmark report is unavailable";
+    } finally {
+      setTimeout(refresh, 1500);
+    }
+  }
+  refresh();
+</script>

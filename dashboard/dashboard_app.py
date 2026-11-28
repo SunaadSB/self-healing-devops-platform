@@ -23,6 +23,7 @@ AUDIT_PATH = Path(os.getenv("RECOVERY_AUDIT_PATH", str(ROOT / "logs" / "recovery
 RECOMMENDATIONS_PATH = Path(os.getenv("RECOMMENDATIONS_PATH", str(ROOT / "data" / "recovery_recommendations_v2.csv")))
 PIPELINE_RUNS_PATH = Path(os.getenv("PIPELINE_RUNS_PATH", str(ROOT / "data" / "pipeline_runs.jsonl")))
 ANOMALY_REPORT_PATH = Path(os.getenv("ANOMALY_REPORT_PATH", str(ROOT / "data" / "anomaly_report_v2.csv")))
+BENCHMARK_REPORT_PATH = os.getenv("BENCHMARK_REPORT_PATH")
 
 SERVICES = [
     {"name": "user-service", "url": os.getenv("USER_SERVICE_URL", "http://localhost:31478")},
@@ -394,3 +395,18 @@ def pipeline_anomalies() -> dict[str, Any]:
     """Return anomaly counts derived from the latest detector report."""
     return read_anomaly_counts()
 
+
+@app.get("/benchmark", response_class=HTMLResponse)
+def benchmark_dashboard() -> str:
+    return (DASHBOARD_DIR / "static" / "benchmark.html").read_text(encoding="utf-8")
+
+
+@app.get("/api/benchmark")
+def benchmark_data() -> JSONResponse:
+    if BENCHMARK_REPORT_PATH:
+        try:
+            report = json.loads(Path(BENCHMARK_REPORT_PATH).read_text(encoding="utf-8"))
+            return JSONResponse(report)
+        except (OSError, ValueError):
+            pass
+    return JSONResponse({"status": "waiting", "records": []})

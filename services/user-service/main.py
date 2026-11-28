@@ -45,7 +45,11 @@ USERS_CREATED = Counter(
 )
 
 app = FastAPI(title="User Service", version="0.1.0")
-users: dict[str, dict] = {}
+users = {}
+if os.getenv("SELF_HEALING_STORAGE_PATH"):
+    from services.storage import SQLiteRecords
+
+    users = SQLiteRecords(os.environ["SELF_HEALING_STORAGE_PATH"])
 users_lock = Lock()
 
 

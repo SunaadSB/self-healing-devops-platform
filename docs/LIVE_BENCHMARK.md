@@ -1,0 +1,90 @@
+# Live self-healing benchmark
+
+Run commands from the repository root with Python 3.12 or later and dependencies
+installed from `benchmark/requirements.txt`. The runner starts three private
+loopback service processes, creates new SQLite stores for the run, and shuts
+down its processes when it finishes. Each output path must be new.
+
+```powershell
+python -m pip install -r benchmark/requirements.txt
+python -m benchmark.run --output runs/detectors --seconds 5 --repetitions 3
+python -m benchmark.run --output runs/capacity --seconds 30 --capacity 5 15 35 70
+python -m benchmark.run --output runs/recovery --seconds 3 --recovery
+```
+
+## Detection and capacity
+
+The detector run collects healthy training windows, then sends the same
+checkout traffic profile through healthy, gradual slowdown, intermittent
+Payment errors, sustained Payment errors, and missing-telemetry scenarios.
+Service features are computed from live Prometheus-format endpoint counters.
+Isolation Forest, Local Outlier Factor, and a median/MAD baseline score each
+eligible held-out window. The report includes incident-level first-alert
+latency, false flags on healthy windows, telemetry status, and raw scores.
+
+Capacity experiments report achieved and successful request rates, p50/p95/p99
+latency, HTTP status counts, generator drops, and per-process CPU and memory.
+A short run checks the workflow. Use repeated sustained runs to draw capacity
+conclusions and state the latency and error budget used to pick a limit.
+
+## Recovery comparison
+
+The paired local experiment puts a Payment process in a persistent error
+state, measures what happens without intervention, and compares it with a
+single restart requested after two windows corroborate the fault. Verification
+requires two healthy workload windows, the original order and payment records,
+and replay of the original payment idempotency key. This experiment restarts
+only the runner-owned Payment process.
+
+SQLite is enabled for the single-worker benchmark through
+`SELF_HEALING_STORAGE_PATH`. It demonstrates persistence across a process
+restart. Cluster deployment needs a shared transactional database or an
+explicit single-writer persistent volume, plus rollout and recovery tests.
+
+The legacy Kubernetes pipeline separately discards recommendations older than
+three minutes and records action claims in `logs/pipeline_recovery.sqlite3`.
+Its cooldown and claim history survive a CLI restart. A restart with an
+unknown outcome blocks another attempt for that service. Check the rollout
+and audit record before resolving that claim. The local benchmark's
+application-health verification does not run in the legacy Kubernetes path.
+
+## Linux system-call profiling
+
+With `strace` installed and process tracing permitted, collect idle, normal,
+and heavy profiles in separate runs.
+
+```bash
+python -m benchmark.run --output runs/syscalls-idle --seconds 30 --capacity 0 --strace
+python -m benchmark.run --output runs/syscalls-normal --seconds 30 --capacity 15 --strace
+python -m benchmark.run --output runs/syscalls-heavy --seconds 30 --capacity 70 --strace
+```
+
+The raw trace summaries and structured report count Linux kernel calls per
+service process, including startup and shutdown. The report normalizes counts
+by successful workload requests when there are any. Use untraced runs for
+latency and capacity comparisons. Unavailable trace summaries remain empty.
+
+## Dashboard
+
+Set the report path before starting the existing dashboard.
+
+```powershell
+$env:BENCHMARK_REPORT_PATH = (Join-Path (Get-Location) 'runs/detectors/report.json')
+python -m uvicorn dashboard.dashboard_app:app --host 127.0.0.1 --port 8088
+```
+
+Visit [the benchmark dashboard](http://127.0.0.1:8088/benchmark). It refreshes as
+the runner writes each completed window. Update the path to inspect a capacity
+or recovery run.
+
+## Docker
+
+```powershell
+docker build -f benchmark/Dockerfile -t self-healing-benchmark .
+New-Item -ItemType Directory -Force runs
+docker run --rm --mount "type=bind,source=$(Join-Path (Get-Location) 'runs'),target=/runs" self-healing-benchmark --output /runs/docker-smoke --seconds 2 --repetitions 1
+```
+
+The benchmark needs local TCP connectivity inside the container. Linux system
+call profiles additionally require a container environment that permits
+tracing. Use untraced Docker runs for capacity measurements.
