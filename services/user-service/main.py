@@ -51,6 +51,10 @@ if os.getenv("SELF_HEALING_STORAGE_PATH"):
 
     users = SQLiteRecords(os.environ["SELF_HEALING_STORAGE_PATH"])
 users_lock = Lock()
+if os.getenv("SELF_HEALING_TRACE_PATH"):
+    from services.tracing import install_tracing
+
+    install_tracing(app, SERVICE_NAME, os.environ["SELF_HEALING_TRACE_PATH"])
 
 
 class UserCreate(BaseModel):

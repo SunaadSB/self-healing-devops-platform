@@ -21,6 +21,13 @@ Service features are computed from live Prometheus-format endpoint counters.
 Isolation Forest, Local Outlier Factor, and a median/MAD baseline score each
 eligible held-out window. The report includes incident-level first-alert
 latency, false flags on healthy windows, telemetry status, and raw scores.
+The dashboard timeline also shows how long Order waited for Payment and the
+fraction of those downstream calls that failed.
+
+Use `--request-traces` on a separate diagnostic run to write correlated
+request spans to `*.spans.jsonl`. Join the three service files on
+`request_id` to follow a checkout through User, Order, and Payment. The
+spans contain route templates and timings, with no request payloads.
 
 Capacity experiments report achieved and successful request rates, p50/p95/p99
 latency, HTTP status counts, generator drops, and per-process CPU and memory.

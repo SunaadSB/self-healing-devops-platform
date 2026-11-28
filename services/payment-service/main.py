@@ -63,6 +63,10 @@ if os.getenv("SELF_HEALING_STORAGE_PATH"):
     payments = SQLiteRecords(os.environ["SELF_HEALING_STORAGE_PATH"])
 payments_lock = threading.Lock()
 ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+if os.getenv("SELF_HEALING_TRACE_PATH"):
+    from services.tracing import install_tracing
+
+    install_tracing(app, SERVICE_NAME, os.environ["SELF_HEALING_TRACE_PATH"])
 BENCHMARK_FAULT_FILE = os.getenv("SELF_HEALING_BENCHMARK_FAULT_FILE")
 benchmark_requests = 0
 benchmark_stuck = False

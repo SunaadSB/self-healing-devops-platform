@@ -299,7 +299,7 @@ async def run(args):
         save(report_path, report)
 
     try:
-        async with LocalServices(output, trace=args.strace) as lab, httpx.AsyncClient(
+        async with LocalServices(output, trace=args.strace, request_tracing=args.request_traces) as lab, httpx.AsyncClient(
             trust_env=False, timeout=3, limits=httpx.Limits(
                 max_connections=args.concurrency + len(lab.urls),
                 max_keepalive_connections=args.concurrency + len(lab.urls),
@@ -369,6 +369,7 @@ def main():
     mode.add_argument("--capacity", type=int, nargs="+", metavar="RPS")
     mode.add_argument("--recovery", action="store_true", help="Compare a stuck process with and without a local restart")
     parser.add_argument("--strace", action="store_true", help="Profile one Linux capacity rate separately")
+    parser.add_argument("--request-traces", action="store_true", help="Record correlated application request timings")
     parser.add_argument("--p95-budget-ms", type=float, default=200)
     parser.add_argument("--error-budget", type=float, default=0.01)
     args = parser.parse_args()

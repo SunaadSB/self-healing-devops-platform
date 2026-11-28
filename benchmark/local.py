@@ -25,9 +25,10 @@ def verify_loopback():
 
 
 class LocalServices:
-    def __init__(self, directory, trace=False):
+    def __init__(self, directory, trace=False, request_tracing=False):
         self.directory = directory
         self.trace = trace
+        self.request_tracing = request_tracing
         self.fault_path = directory / "payment-fault.txt"
         with socket.socket() as user, socket.socket() as payment, socket.socket() as order:
             sockets = (user, payment, order)
@@ -65,6 +66,9 @@ class LocalServices:
             SELF_HEALING_STORAGE_PATH=str(self.directory / f"{service}.sqlite3"),
         )
         env.pop("SELF_HEALING_BENCHMARK_FAULT_FILE", None)
+        env.pop("SELF_HEALING_TRACE_PATH", None)
+        if self.request_tracing:
+            env["SELF_HEALING_TRACE_PATH"] = str(self.directory / f"{service}.spans.jsonl")
         if service == "payment-service":
             env["SELF_HEALING_BENCHMARK_FAULT_FILE"] = str(self.fault_path)
         command = [

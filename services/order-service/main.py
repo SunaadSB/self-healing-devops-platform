@@ -79,6 +79,13 @@ if os.getenv("SELF_HEALING_STORAGE_PATH"):
 
     orders = SQLiteRecords(os.environ["SELF_HEALING_STORAGE_PATH"], ephemeral_processing=True)
 orders_lock = Lock()
+if os.getenv("SELF_HEALING_TRACE_PATH"):
+    from services.tracing import downstream_headers, install_tracing
+
+    install_tracing(app, SERVICE_NAME, os.environ["SELF_HEALING_TRACE_PATH"])
+else:
+    def downstream_headers():
+        return {}
 
 
 class OrderCreate(BaseModel):
@@ -182,10 +189,14 @@ async def create_order(
     try:
         # Open the HTTP client once for both downstream requests.
         async with client:
+            trace_headers = downstream_headers()
             user_response = await observe_downstream(
                 "user-service",
                 "get_user",
-                client.get(f"{USER_SERVICE_URL}/users/{payload.user_id}"),
+                client.get(
+                    f"{USER_SERVICE_URL}/users/{payload.user_id}",
+                    **({"headers": trace_headers} if trace_headers else {}),
+                ),
             )
 
             if user_response.status_code == 404:
@@ -215,7 +226,7 @@ async def create_order(
                         "amount": payload.amount,
                         "currency": payload.currency,
                     },
-                    headers={"Idempotency-Key": payload.order_id},
+                    headers={"Idempotency-Key": payload.order_id, **trace_headers},
                 ),
             )
 

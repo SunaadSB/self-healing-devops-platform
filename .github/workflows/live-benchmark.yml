@@ -41,6 +41,7 @@ jobs:
           for rate in 0 15 70; do
             python -m benchmark.run --output "runs/syscalls-${rate}" --seconds 5 --capacity "$rate" --strace
           done
+      - run: python -m benchmark.run --output runs/traces --seconds 2 --capacity 5 --request-traces
       - name: Check end-to-end evidence
         run: |
           python - <<'PY'
@@ -63,6 +64,12 @@ jobs:
           print("Capacity:", json.dumps([record["workload"] for record in capacity["records"]]))
           print("Capacity budget:", json.dumps(capacity["capacity"]))
           print("Recovery:", json.dumps(recovery["recovery"]))
+          trace_ids = []
+          for service in ("user-service", "order-service", "payment-service"):
+              spans = Path(f"runs/traces/{service}.spans.jsonl").read_text().splitlines()
+              trace_ids.append({json.loads(span)["request_id"] for span in spans})
+          assert set.intersection(*trace_ids)
+          print("Correlated checkout traces:", len(set.intersection(*trace_ids)))
           for rate in (0, 15, 70):
               result = json.loads(Path(f"runs/syscalls-{rate}/report.json").read_text())
               counts = result["system_calls"]
@@ -77,6 +84,7 @@ jobs:
             runs/**/report.json
             runs/**/*.log
             runs/**/*.syscalls.txt
+            runs/**/*.spans.jsonl
   kubernetes:
     runs-on: ubuntu-latest
     timeout-minutes: 15
