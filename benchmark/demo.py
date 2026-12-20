@@ -21,7 +21,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from benchmark.detectors import RECOVERY_DETECTOR, payment_recovery_signal
 from benchmark.local import LocalServices
-from benchmark.run import Experiment, save, stamp, summarize, train_detectors
+from benchmark.run import Experiment, replace_report, save, stamp, summarize, train_detectors
 from recovery.decision_engine import generate_recommendations
 from recovery.recovery_controller import write_audit
 from recovery.recovery_metrics import calculate_recovery_metrics
@@ -83,7 +83,7 @@ class Demo:
             writer = csv.DictWriter(stream, fieldnames=self.rows[0].keys())
             writer.writeheader()
             writer.writerows(self.rows)
-        temporary.replace(anomalies)
+        replace_report(temporary, anomalies)
         _, self.recommendations, _ = generate_recommendations(anomalies, self.directory / "recommendations.csv")
         self.publish(entry)
 

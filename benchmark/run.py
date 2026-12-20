@@ -42,7 +42,19 @@ def stamp():
 def save(path, payload):
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(payload, indent=2, allow_nan=False), encoding="utf-8")
-    temporary.replace(path)
+    replace_report(temporary, path)
+
+
+def replace_report(temporary, path):
+    """A brief Windows reader lock must not invalidate a completed experiment."""
+    for attempt in range(8):
+        try:
+            temporary.replace(path)
+            return
+        except PermissionError:
+            if attempt == 7:
+                raise
+            time.sleep(0.075)
 
 
 class Experiment:

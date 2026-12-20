@@ -1,7 +1,10 @@
+from pathlib import Path
+
 import pytest
 from fastapi import HTTPException
 
 from benchmark.demo import Demo
+from benchmark.run import save
 from benchmark.telemetry import histogram_p95
 
 
@@ -42,3 +45,21 @@ def test_histogram_p95_uses_only_current_window_observations():
         {0.1: 108, 0.2: 120, infinity: 120},
     ) == pytest.approx(0.15)
     assert histogram_p95({infinity: 5}, {infinity: 5}) is None
+
+
+def test_report_survives_a_temporary_reader_lock(tmp_path, monkeypatch):
+    original = Path.replace
+    attempts = 0
+
+    def replace_once_locked(source, destination):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise PermissionError("report is open")
+        return original(source, destination)
+
+    monkeypatch.setattr(Path, "replace", replace_once_locked)
+    path = tmp_path / "report.json"
+    save(path, {"status": "recovered"})
+    assert attempts == 2
+    assert '"recovered"' in path.read_text()
