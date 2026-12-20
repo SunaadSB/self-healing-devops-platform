@@ -4,7 +4,27 @@ An AI-assisted DevOps monitoring and recovery prototype that combines microservi
 
 The platform demonstrates an end-to-end workflow: collect service telemetry, prepare and validate metric data, detect unusual behavior, generate recommendations, and present operational context for human review.
 
-## Run the live recovery demonstration
+## Present the interactive demo
+
+On Windows, open `Start-Live-Demo.cmd`. It starts the original dashboard and
+three isolated services and opens the dashboard in your default browser.
+Wait for **Healthy**, click **Trigger Payment failure**, and watch checkout
+errors and the detectors. Once **Repair ready** appears, the checkout remains
+broken until you click **Authorize and repair**. The dashboard shows checkout
+recovery, record preservation, an idempotency check, and the successful retry
+of the order interrupted by the fault.
+
+The original service, telemetry, pipeline, advisory, and audit views use fresh lab
+data in this session. The **Benchmark timeline** shows the same run in detail.
+The lab reads the services’ Prometheus-format endpoints directly. The standard
+deployment still uses Prometheus and the guarded Kubernetes controller.
+Docker is optional for the laptop showcase. Close the launcher or press
+`Ctrl+C` to stop the disposable services. Run evidence stays in `runs/`.
+
+You can also launch the demo with `python -m benchmark.demo`. If port 8088 is
+busy, pass `--port 8089`. Use `--no-browser` for unattended verification.
+
+## Run the paired recovery benchmark
 
 From a clean checkout with Python 3.14:
 

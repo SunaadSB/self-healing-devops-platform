@@ -1,0 +1,30 @@
+<style>
+  #live-demo{margin-top:22px;padding:clamp(16px,3vw,26px);border-color:#36526d}
+  #live-demo h2{font-size:clamp(18px,3vw,26px);margin:0 0 8px}
+  #demo-controls{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:16px 0}
+  #demo-controls a{color:var(--cyan);padding:9px}
+  #demo-fault:not(:disabled){border-color:#a05056;color:#ffd7d9}
+  #demo-repair:not(:disabled){background:#164136;border-color:#38d996;color:#d2ffeb}
+  #live-demo dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:10px;margin:12px 0 0}
+  #live-demo dl div{border-top:1px solid var(--line);padding-top:10px}
+  #live-demo dt{color:var(--muted);font-size:12px}
+  #live-demo dd{font-size:16px;font-weight:700;margin:4px 0 0}
+  #error-metric-card {display:block !important}
+</style>
+<section class="card" id="live-demo" aria-labelledby="demo-heading">
+  <div class="cardtop"><h2 id="demo-heading">Live checkout demo</h2><span class="pill" id="demo-phase">Starting</span></div>
+  <p id="demo-message" role="status">Starting the User, Order, and Payment services.</p>
+  <div id="demo-controls">
+    <button type="button" id="demo-fault" disabled>Trigger Payment failure</button>
+    <button type="button" id="demo-repair" disabled>Authorize and repair</button>
+    <a href="/benchmark" target="_blank" rel="noopener">Benchmark timeline</a>
+  </div>
+  <dl>
+    <div><dt>Checkout errors</dt><dd id="demo-errors">Waiting</dd></div>
+    <div><dt>Median/MAD</dt><dd id="demo-baseline">Waiting</dd></div>
+    <div><dt>Isolation Forest</dt><dd id="demo-forest">Waiting</dd></div>
+    <div><dt>Local Outlier Factor</dt><dd id="demo-lof">Waiting</dd></div>
+  </dl>
+  <p class="muted" style="margin-bottom:0">Live metrics are scraped from the services’ Prometheus endpoints. Recovery can restart only the Payment process created for this demo.</p>
+</section>
+<script src="/static/demo.js" defer></script>

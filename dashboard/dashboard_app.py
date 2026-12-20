@@ -124,11 +124,18 @@ def read_recommendations(limit: int = 30) -> list[dict[str, Any]]:
 
 @app.get("/", response_class=HTMLResponse)
 def home() -> str:
-    return (DASHBOARD_DIR / "static" / "index.html").read_text(encoding="utf-8")
+    page = (DASHBOARD_DIR / "static" / "index.html").read_text(encoding="utf-8")
+    if getattr(app.state, "demo", None) is not None:
+        panel = (DASHBOARD_DIR / "static" / "demo_panel.html").read_text(encoding="utf-8")
+        return page.replace("<!-- live-demo-panel -->", panel)
+    return page
 
 
 @app.get("/api/overview")
 def overview() -> dict[str, Any]:
+    demo = getattr(app.state, "demo", None)
+    if demo is not None:
+        return {**demo.overview(), "audit": read_audit()}
     services = [check_service(service) for service in SERVICES]
     try:
         target_data = get_json(PROMETHEUS_URL.rstrip("/") + "/api/v1/targets", timeout=3.5)
@@ -194,6 +201,9 @@ def metrics_history(
         return {"ok": False, "error": "Unsupported service", "series": {}}
 
     minutes = max(5, min(int(minutes), 360))
+    demo = getattr(app.state, "demo", None)
+    if demo is not None:
+        return demo.metric_history(service, minutes)
     step = max(15, min(int(step), 300))
     end = time.time()
     start = end - minutes * 60
@@ -292,6 +302,9 @@ def health() -> JSONResponse:
 
 def read_pipeline_runs(limit: int = 20) -> list[dict[str, Any]]:
     """Read recent pipeline run records, newest first."""
+    demo = getattr(app.state, "demo", None)
+    if demo is not None:
+        return list(demo.history)[:limit]
     if not PIPELINE_RUNS_PATH.exists():
         return []
     rows: list[dict[str, Any]] = []
@@ -363,16 +376,19 @@ def read_anomaly_counts() -> dict[str, Any]:
 def pipeline_payload() -> dict[str, Any]:
     runs = read_pipeline_runs()
     latest = runs[0] if runs else None
+    demo = getattr(app.state, "demo", None)
     return {
         "latest": latest,
         "history": runs,
         "anomalies": read_anomaly_counts(),
         "recommendations": read_recommendations(),
         "safety": {
-            "mode": "advisory_only",
+            "mode": "local_demo" if demo is not None else "advisory_only",
             "automatic_recovery_enabled": False,
-            "recovery_actions_executed": 0,
-            "message": "Advisory only — no automatic recovery actions are executed by this dashboard.",
+            "recovery_actions_executed": sum(r.get("process_replaced", False) for r in demo.attempts)
+            if demo is not None else 0,
+            "message": ("The demo can restart only its own Payment process after you authorize it."
+                        if demo is not None else "Advisory only - no automatic recovery actions are executed by this dashboard."),
         },
     }
 
@@ -403,6 +419,9 @@ def benchmark_dashboard() -> str:
 
 @app.get("/api/benchmark")
 def benchmark_data() -> JSONResponse:
+    demo = getattr(app.state, "demo", None)
+    if demo is not None:
+        return JSONResponse(demo.report())
     if BENCHMARK_REPORT_PATH:
         try:
             report = json.loads(Path(BENCHMARK_REPORT_PATH).read_text(encoding="utf-8"))

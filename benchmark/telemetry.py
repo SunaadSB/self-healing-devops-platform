@@ -1,7 +1,7 @@
 """Collect live window metrics from the services' Prometheus endpoints."""
 
 import asyncio
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 
 import httpx
 from prometheus_client.parser import text_string_to_metric_families
@@ -22,6 +22,7 @@ class Counters:
     user_calls: float = 0
     user_errors: float = 0
     user_duration: float = 0
+    latency_buckets: dict[float, float] = field(default_factory=dict)
 
 
 def parse_metrics(text):
@@ -39,6 +40,9 @@ def parse_metrics(text):
                     counters.server_errors += sample.value
             if sample.name == "http_request_duration_seconds_sum":
                 counters.duration += sample.value
+            if sample.name == "http_request_duration_seconds_bucket":
+                limit = float(sample.labels["le"])
+                counters.latency_buckets[limit] = counters.latency_buckets.get(limit, 0) + sample.value
             if sample.name == "downstream_requests_total":
                 counters.downstream_requests += sample.value
                 target = sample.labels.get("dependency")
@@ -79,6 +83,7 @@ def window(before, after, seconds):
     changes = {
         name: value - getattr(before, name)
         for name, value in asdict(after).items()
+        if name != "latency_buckets"
     }
     if min(changes.values()) < 0:
         return {"state": "counter_reset"}
@@ -102,7 +107,21 @@ def window(before, after, seconds):
         "client_error_ratio": changes["client_errors"] / requests,
         "server_error_ratio": changes["server_errors"] / requests,
         "mean_latency_seconds": changes["duration"] / requests,
+        "p95_latency_seconds": histogram_p95(before.latency_buckets, after.latency_buckets),
         "downstream_requests": changes["downstream_requests"],
         "order_completion_ratio": changes["orders_confirmed"] / orders if orders else None,
         "dependencies": dependencies,
     }
+
+
+def histogram_p95(before, after):
+    counts = {limit: value - before.get(limit, 0) for limit, value in after.items()}
+    target = counts.get(float("inf"), 0) * 0.95
+    if target <= 0 or any(value < 0 for value in counts.values()):
+        return None
+    lower, previous = 0.0, 0.0
+    for limit, value in sorted(counts.items()):
+        if value >= target:
+            return lower if limit == float("inf") else lower + (limit - lower) * (target - previous) / (value - previous)
+        lower, previous = limit, value
+    return None
