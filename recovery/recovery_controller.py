@@ -156,6 +156,9 @@ def recover(
         "action": "rollout_restart",
         "mode": "execute" if execute else "dry-run",
         "status": "rejected",
+        "restart_attempted": False,
+        "restart_accepted": False,
+        "recovery_verified": False,
     }
 
     if service not in ALLOWED_SERVICES:
@@ -199,6 +202,7 @@ def recover(
             return record
 
         try:
+            record["restart_attempted"] = True
             restart = runner(
                 [
                     kubectl,
@@ -222,6 +226,7 @@ def recover(
                 )
 
             else:
+                record["restart_accepted"] = True
                 verify = runner(
                     [
                         kubectl,
@@ -260,6 +265,7 @@ def recover(
                             reason="application_health_verified" if healthy else "application_health_not_verified",
                             verification=detail,
                             application_windows=samples,
+                            recovery_verified=healthy,
                         )
                     elif ready:
                         record.update(

@@ -4,6 +4,20 @@ from time import perf_counter_ns
 
 FEATURES = ("server_error_ratio", "mean_latency_seconds")
 DETECTORS = ("isolation_forest", "local_outlier_factor", "median_mad")
+RECOVERY_DETECTOR = "median_mad"
+
+
+def payment_recovery_signal(payment, order, prediction):
+    """Require a detector alert corroborated by failing Payment calls from Order."""
+    dependency = order.get("dependencies", {}).get("payment-service", {})
+    return (
+        payment["state"] == order["state"] == "ready"
+        and payment["requests"] >= 3
+        and dependency.get("calls", 0) >= 3
+        and bool(prediction and prediction["anomaly"])
+        and payment["server_error_ratio"] >= 0.5
+        and dependency["failure_ratio"] >= 0.5
+    )
 
 
 def features(sample):

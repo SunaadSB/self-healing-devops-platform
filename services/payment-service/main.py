@@ -5,6 +5,7 @@ import re
 import threading
 from pathlib import Path
 from typing import Literal
+from uuid import uuid4
 
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field, ConfigDict
@@ -68,6 +69,9 @@ if os.getenv("SELF_HEALING_TRACE_PATH"):
 
     install_tracing(app, SERVICE_NAME, os.environ["SELF_HEALING_TRACE_PATH"])
 BENCHMARK_FAULT_FILE = os.getenv("SELF_HEALING_BENCHMARK_FAULT_FILE")
+BENCHMARK_INSTANCE = uuid4().hex if BENCHMARK_FAULT_FILE else None
+if BENCHMARK_INSTANCE:
+    Path(BENCHMARK_FAULT_FILE + ".instance").write_text(BENCHMARK_INSTANCE, encoding="ascii")
 benchmark_requests = 0
 benchmark_stuck = False
 
@@ -83,7 +87,7 @@ async def benchmark_fault(request):
         fault = Path(BENCHMARK_FAULT_FILE).read_text(encoding="ascii").strip()
     except FileNotFoundError:
         fault = ""
-    if fault == "stuck":
+    if fault in {"stuck", f"stuck:{BENCHMARK_INSTANCE}"}:
         benchmark_stuck = True
     if fault.startswith("delay:"):
         await asyncio.sleep(float(fault.split(":", 1)[1]))

@@ -247,8 +247,14 @@ def _finish(
             "recommendations": str(RECOMMENDATIONS),
         },
         "recovery_actions_executed": sum(
+            1 for item in results if item.get("controller_result", {}).get("restart_accepted") is True
+        ),
+        "recovery_actions_attempted": sum(
+            1 for item in results if item.get("controller_result", {}).get("restart_attempted") is True
+        ),
+        "verified_recoveries": sum(
             1 for item in results
-            if item.get("controller_result", {}).get("status") == "recovered"
+            if item.get("controller_result", {}).get("recovery_verified") is True
         ),
         "recovery_results": results,
     }

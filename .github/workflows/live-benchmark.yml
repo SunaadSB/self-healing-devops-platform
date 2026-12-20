@@ -34,7 +34,7 @@ jobs:
       - run: python -m pytest -q
       - run: python -m benchmark.run --output runs/live --seconds 2 --training-windows 16 --repetitions 3
       - run: python -m benchmark.run --output runs/capacity --seconds 15 --capacity 5 15 35 70
-      - run: python -m benchmark.run --output runs/recovery --seconds 3 --recovery
+      - run: python -m benchmark.run --output runs/recovery --seconds 3 --training-windows 12 --repetitions 3 --recovery
       - name: Profile Linux system calls
         run: |
           command -v strace || (sudo apt-get update && sudo apt-get install -y strace)
@@ -56,7 +56,13 @@ jobs:
               record["services"]["payment-service"]["state"] == "unavailable"
               for record in live["records"] if record["fault"] == "missing_telemetry"
           )
-          assert [trial["verified"] for trial in recovery["recovery"]] == [False, True]
+          assert recovery["recovery_summary"]["verified_recoveries"] == 3
+          assert recovery["recovery_summary"]["controls_persistently_failed"] == 3
+          assert all(trial["fault_marker_preserved"] for trial in recovery["recovery"])
+          assert all(
+              trial["interrupted_checkout_retried"]
+              for trial in recovery["recovery"] if trial["action_authorized"]
+          )
           print("Detectors:", json.dumps({
               name: {key: value for key, value in result.items() if key != "incidents"}
               for name, result in live["detectors"].items()
@@ -101,7 +107,7 @@ jobs:
       - name: Run the Docker benchmark image
         run: |
           mkdir -p runs
-          docker run --rm --mount "type=bind,source=$PWD/runs,target=/runs" self-healing-benchmark:ci --output /runs/docker --seconds 2 --capacity 5
+          docker run --rm --mount "type=bind,source=$PWD/runs,target=/runs" self-healing-benchmark:ci --output /runs/docker --seconds 3 --training-windows 8 --repetitions 1 --recovery
           test -s runs/docker/report.json
       - run: kind load docker-image self-healing-benchmark:ci --name self-healing-benchmark
       - run: python -m benchmark.kube_smoke runs/kubernetes/recovery.json

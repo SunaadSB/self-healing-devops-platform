@@ -11,11 +11,12 @@ import time
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
+from statistics import median
 from uuid import uuid4
 
 import httpx
 
-from benchmark.detectors import DETECTORS, DetectorSet
+from benchmark.detectors import DETECTORS, RECOVERY_DETECTOR, DetectorSet, payment_recovery_signal
 from benchmark.local import SERVICES, LocalServices, verify_loopback
 from benchmark.syscalls import read_summary
 from benchmark.telemetry import scrape, window
@@ -142,8 +143,10 @@ class Experiment:
             "p99_ms": percentile(latencies, 0.99),
         }
 
-    async def collect(self, rate, phase, name, index, fault=None, hidden=False, detectors=None):
-        self.lab.set_fault(fault)
+    async def collect(self, rate, phase, name, index, fault=None, hidden=False,
+                      detectors=None, *, preserve_fault=False):
+        if not preserve_fault:
+            self.lab.set_fault(fault)
         started_at = stamp()
         started = time.monotonic()
         urls = dict(self.lab.urls)
@@ -240,24 +243,47 @@ def capacity_summary(records, max_p95_ms, max_error_ratio):
     }
 
 
-async def recovery_trial(experiment, record, report, enabled):
+async def recovery_trial(experiment, record, detectors, enabled, repetition):
     name = "stuck_with_recovery" if enabled else "stuck_without_recovery"
-    record(await experiment.collect(5, "healthy", name, 1))
-    first = await experiment.collect(5, "incident", name, 1, "stuck")
+    baseline = await experiment.collect(5, "healthy", name, repetition, detectors=detectors)
+    record(baseline)
+    before = experiment.lab.payment_instance()
+    marker = f"stuck:{before}"
+    first = await experiment.collect(5, "incident", name, repetition, marker, detectors=detectors)
     record(first)
-    second = await experiment.collect(5, "confirm", name, 1)
+    interrupted_order = {
+        "user_id": "benchmark-user", "order_id": f"interrupted-{repetition}-{int(enabled)}",
+        "amount": 1.0, "currency": "USD",
+    }
+    checkout_url = f"{experiment.lab.urls['order-service']}/orders"
+    interrupted = await experiment.client.post(checkout_url, json=interrupted_order)
+    second = await experiment.collect(5, "confirm", name, repetition, detectors=detectors,
+                                      preserve_fault=True)
     record(second)
-    evidence = [entry["services"]["payment-service"] for entry in (first, second)]
+    fault_windows = [first, second]
+    predictions = [
+        entry["services"]["payment-service"].get("detectors", {}).get(RECOVERY_DETECTOR)
+        for entry in fault_windows
+    ]
     persistent = all(
-        metric.get("requests", 0) >= 3 and metric["server_error_ratio"] >= 0.5
-        for metric in evidence
+        payment_recovery_signal(entry["services"]["payment-service"],
+                                entry["services"]["order-service"], prediction)
+        for entry, prediction in zip(fault_windows, predictions)
     )
-    action_requested = stamp() if persistent and enabled else None
-    if action_requested:
+    alert = next((entry for entry, prediction in zip(fault_windows, predictions)
+                  if prediction and prediction["anomaly"]), None)
+    attempted = enabled and persistent
+    action_requested = stamp() if attempted else None
+    restart_seconds = None
+    if attempted:
+        restart_started = time.monotonic()
         await experiment.lab.restart_payment()
+        restart_seconds = time.monotonic() - restart_started
+    after = experiment.lab.payment_instance()
     checks = []
     for _ in range(2):
-        outcome = await experiment.collect(5, "verify", name, 1)
+        outcome = await experiment.collect(5, "verify", name, repetition, detectors=detectors,
+                                           preserve_fault=True)
         record(outcome)
         checks.append(outcome)
     symptom_cleared = all(
@@ -267,18 +293,58 @@ async def recovery_trial(experiment, record, report, enabled):
         for check in checks
     )
     records_preserved = await experiment.check_records() if symptom_cleared else None
-    report.setdefault("recovery", []).append({
-        "scenario": name, "fault_started_at": first["started_at"],
-        "two_consecutive_fault_windows": persistent, "restart_requested_at": action_requested,
+    checkout_retried = False
+    if symptom_cleared and interrupted.status_code == 503:
+        retry = await experiment.client.post(checkout_url, json=interrupted_order)
+        checkout_retried = retry.status_code == 201
+    marker_preserved = experiment.lab.fault_path.read_text(encoding="ascii") == marker
+    control_still_failed = all(
+        item["services"]["payment-service"].get("server_error_ratio") == 1
+        and item["services"]["order-service"].get("server_error_ratio", 0) > 0
+        for item in checks
+    )
+    verified = (
+        attempted and before != after and marker_preserved and symptom_cleared
+        and records_preserved is True and checkout_retried
+    )
+    result = {
+        "scenario": name, "repetition": repetition, "fault_started_at": first["started_at"],
+        "detector": RECOVERY_DETECTOR, "alert_at": alert["ended_at"] if alert else None,
+        "detection_seconds": alert["ended_seconds"] - first["started_seconds"] if alert else None,
+        "two_consecutive_fault_windows": persistent, "action_authorized": enabled,
+        "restart_attempted": attempted, "restart_requested_at": action_requested,
+        "restart_seconds": restart_seconds, "process_replaced": before != after,
+        "fault_marker_preserved": marker_preserved, "control_still_failed": control_still_failed,
         "symptom_cleared": symptom_cleared, "records_preserved": records_preserved,
-        "verified": symptom_cleared and records_preserved is True,
+        "interrupted_checkout_status": interrupted.status_code, "interrupted_checkout_retried": checkout_retried,
+        "verified": verified,
         "seconds_to_verified_recovery": (
-            checks[-1]["ended_seconds"] - first["started_seconds"]
-            if symptom_cleared and records_preserved else None
+            time.monotonic() - experiment.started - first["started_seconds"] if verified else None
         ),
-    })
-    if not enabled:
+    }
+    if before == after:
+        # Reset the disposable process between trials, after capturing the control outcome.
         await experiment.lab.restart_payment()
+    return result
+
+
+async def train_detectors(experiment, record, training_windows):
+    baseline = []
+    for index in range(training_windows):
+        rate = (2, 4, 8, 4)[index % 4]
+        sample = await experiment.collect(rate, "training", "baseline", 0)
+        baseline.append(sample)
+        record(sample)
+    detectors = {
+        service: DetectorSet([
+            item["services"][service] for item in baseline
+            if item["services"][service]["state"] == "ready"
+            and item["services"][service]["server_error_ratio"] == 0
+        ])
+        for service in experiment.lab.urls
+    }
+    training = json.dumps(baseline, sort_keys=True, allow_nan=False).encode()
+    return detectors, hashlib.sha256(training).hexdigest()
 
 
 async def run(args):
@@ -308,25 +374,41 @@ async def run(args):
             experiment = Experiment(lab, client, output, args.seconds, args.concurrency)
             await experiment.initialize()
             if args.recovery:
-                await recovery_trial(experiment, record, report, False)
-                await recovery_trial(experiment, record, report, True)
+                detectors, report["training_data_sha256"] = await train_detectors(
+                    experiment, record, args.training_windows,
+                )
+                trials = report["recovery"] = []
+                for repetition in range(1, args.repetitions + 1):
+                    first_enabled = repetition % 2 == 0
+                    for enabled in (first_enabled, not first_enabled):
+                        trials.append(await recovery_trial(experiment, record, detectors, enabled, repetition))
+                        save(report_path, report)
+                durations = [trial["seconds_to_verified_recovery"] for trial in trials if trial["verified"]]
+                controls = [trial for trial in trials if not trial["action_authorized"]]
+                failed_controls = sum(
+                    trial["control_still_failed"] and trial["fault_marker_preserved"]
+                    and not trial["restart_attempted"] and not trial["process_replaced"]
+                    for trial in controls
+                )
+                report["recovery_summary"] = {
+                    "treatment_trials": args.repetitions, "verified_recoveries": len(durations),
+                    "unverified_treatments": args.repetitions - len(durations),
+                    "controls_persistently_failed": failed_controls,
+                    "recovery_seconds": {
+                        "min": min(durations), "median": median(durations), "max": max(durations),
+                    } if durations else None,
+                }
+                if len(durations) != args.repetitions or failed_controls != args.repetitions:
+                    report["status"] = "verification_failed"
+                    return False
             elif args.capacity:
                 for index, rate in enumerate(args.capacity):
                     record(await experiment.collect(rate, "sustained", "capacity", index + 1))
                 report["capacity"] = capacity_summary(records, args.p95_budget_ms, args.error_budget)
             else:
-                for index in range(args.training_windows):
-                    rate = (2, 4, 8, 4)[index % 4]
-                    record(await experiment.collect(rate, "training", "baseline", 0))
-                detectors = {
-                    service: DetectorSet([
-                        item["services"][service] for item in records
-                        if item["services"][service]["state"] == "ready"
-                    ])
-                    for service in lab.urls
-                }
-                training = json.dumps(records, sort_keys=True, allow_nan=False).encode()
-                report["training_data_sha256"] = hashlib.sha256(training).hexdigest()
+                detectors, report["training_data_sha256"] = await train_detectors(
+                    experiment, record, args.training_windows,
+                )
                 for repetition in range(1, args.repetitions + 1):
                     for scenario in args.scenarios:
                         for index, rate in enumerate(TRAFFIC):
@@ -355,6 +437,7 @@ async def run(args):
         report["ended_at"] = stamp()
         save(report_path, report)
     print(f"Results: {report_path}")
+    return True
 
 
 def main():
@@ -393,7 +476,8 @@ def main():
         parser.exit(1, f"The live benchmark requires local TCP connections: {exc}\n")
     # The benchmark uses sockets and synchronous process startup on Windows.
     loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
-    asyncio.run(run(args), loop_factory=loop_factory)
+    if not asyncio.run(run(args), loop_factory=loop_factory):
+        parser.exit(1, f"Recovery verification failed. See {args.output / 'report.json'}\n")
 
 
 if __name__ == "__main__":

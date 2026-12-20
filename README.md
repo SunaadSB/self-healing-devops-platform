@@ -4,6 +4,23 @@ An AI-assisted DevOps monitoring and recovery prototype that combines microservi
 
 The platform demonstrates an end-to-end workflow: collect service telemetry, prepare and validate metric data, detect unusual behavior, generate recommendations, and present operational context for human review.
 
+## Run the live recovery demonstration
+
+From a clean checkout with Python 3.14:
+
+```powershell
+python -m pip install -r benchmark/requirements.txt
+python -m benchmark.run --output runs/recovery --seconds 3 --training-windows 12 --repetitions 3 --recovery
+```
+
+The runner starts disposable services and writes `runs/recovery/report.json`.
+It compares an untreated checkout fault with a guarded restart driven by a
+median/MAD alert corroborated by fresh Payment and Order telemetry. The
+Isolation Forest experiments below remain part of the detector comparison.
+Use a fresh output directory for each run. Docker is optional for the local
+demonstration. The GitHub workflow also validates Docker and a disposable Kind
+cluster. See the [benchmark documentation](docs/LIVE_BENCHMARK.md).
+
 > [!IMPORTANT]
 > **Safety boundary:** anomaly predictions and recovery recommendations are decision-support signals, not confirmed incidents. The dashboard is read-only, and a recommendation must not be treated as proof that a recovery action was executed or succeeded. Live remediation must remain separately authorized, tested, and protected by health verification and rollback controls.
 

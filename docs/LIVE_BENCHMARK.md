@@ -9,7 +9,7 @@ down its processes when it finishes. Each output path must be new.
 python -m pip install -r benchmark/requirements.txt
 python -m benchmark.run --output runs/detectors --seconds 5 --repetitions 3
 python -m benchmark.run --output runs/capacity --seconds 30 --capacity 5 15 35 70
-python -m benchmark.run --output runs/recovery --seconds 3 --recovery
+python -m benchmark.run --output runs/recovery --seconds 3 --training-windows 12 --repetitions 3 --recovery
 ```
 
 ## Detection and capacity
@@ -39,12 +39,19 @@ and zero generator drops. Adjust the budget with `--p95-budget-ms` and
 
 ## Recovery comparison
 
-The paired local experiment puts a Payment process in a persistent error
-state, measures what happens without intervention, and compares it with a
-single restart requested after two windows corroborate the fault. Verification
-requires two healthy workload windows, the original order and payment records,
-and replay of the original payment idempotency key. This experiment restarts
-only the runner-owned Payment process.
+Each pair compares a control with an authorized restart, alternating their order
+between repetitions. The simulated fault targets one Payment process instance.
+The same fault marker remains present during verification in both trials. The
+control keeps failing and a replacement process receives a new instance ID.
+
+A median/MAD detector trained on healthy windows must flag Payment in two
+consecutive fresh windows. Both must also show Payment server errors and failed
+Payment calls from Order. Verification requires a new process instance, two
+healthy workload windows, the original records, idempotency replay, and a
+successful retry of a checkout that failed during the fault. The report gives
+detection time, restart duration, and time to verified checkout recovery for
+each trial, as well as the range and median across verified trials. An invalid
+control or unverified intervention fails the command.
 
 SQLite is enabled for the single-worker benchmark through
 `SELF_HEALING_STORAGE_PATH`. It demonstrates persistence across a process
@@ -110,7 +117,8 @@ tracing. Use untraced Docker runs for capacity measurements.
 The GitHub workflow creates a dedicated Kind cluster named
 `self-healing-benchmark` and runs `python -m benchmark.kube_smoke` against that
 context. The test requires dynamic volume provisioning and one replica per
-service. It verifies that the controller replaces the Payment pod, the
-application returns to its error and latency budget, preexisting order and
-payment records survive, and replaying the payment key returns the saved
-result. The workflow publishes the recovery audit and verification output.
+service. It uses the same detector and two-window policy to invoke the
+Kubernetes controller, with the targeted fault marker retained in the
+persistent volume. It verifies pod replacement, application health, existing
+records, idempotency replay, and retry of a checkout interrupted by the fault.
+The workflow publishes the recovery audit and verification output.

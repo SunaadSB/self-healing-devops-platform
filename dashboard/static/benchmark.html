@@ -30,7 +30,7 @@
   </section>
   <section>
     <h2>Recovery trials</h2>
-    <table><thead><tr><th>Trial</th><th>Restart requested</th><th>Symptom cleared</th><th>Records preserved</th><th>Verified in</th></tr></thead><tbody id="recovery"></tbody></table>
+    <table><thead><tr><th>Trial</th><th>Detection</th><th>Restart</th><th>Checkout outcome</th><th>Records preserved</th><th>Retry passed</th><th>Verified in</th></tr></thead><tbody id="recovery"></tbody></table>
   </section>
   <section>
     <h2>Timeline</h2>
@@ -113,8 +113,11 @@
         `${score.healthy_windows_flagged} / ${score.healthy_windows_scored}`
       ]));
       rows("recovery", (report.recovery || []).map(trial => [
-        label(trial.scenario), trial.restart_requested_at ? "Yes" : "No",
-        yes(trial.symptom_cleared), yes(trial.records_preserved),
+        label(trial.scenario) + (trial.repetition ? " #" + trial.repetition : ""),
+        trial.detection_seconds != null ? fixed(trial.detection_seconds) + " s" : "—",
+        trial.restart_requested_at ? (trial.restart_seconds != null ? fixed(trial.restart_seconds) + " s" : "Requested") : "None",
+        trial.control_still_failed && !trial.action_authorized ? "Fault persisted" : trial.symptom_cleared ? "Recovered" : "Unverified",
+        yes(trial.records_preserved), yes(trial.interrupted_checkout_retried),
         trial.verified ? fixed(trial.seconds_to_verified_recovery) + " s" : "Unverified"
       ]));
       rows("timeline", [...report.records].reverse().map(record => {

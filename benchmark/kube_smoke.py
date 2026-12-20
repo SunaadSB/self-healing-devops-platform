@@ -4,9 +4,13 @@ import io
 import json
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
+from time import monotonic, sleep
 
+from benchmark.detectors import RECOVERY_DETECTOR, DetectorSet, payment_recovery_signal
 from benchmark.local import SERVICES
+from benchmark.telemetry import parse_metrics, window
 from recovery.application_health import ApplicationHealth
 from recovery.recovery_controller import NAMESPACE, recover
 
@@ -71,6 +75,7 @@ def service_resources(service):
     labels = {"app": service}
     env = {
         "PYTHONPATH": "/app",
+        "SELF_HEALING_DIRECT_HTTP": "1",
         "SELF_HEALING_STORAGE_PATH": "/state/records.sqlite3",
         "USER_SERVICE_URL": "http://user-service:8000",
         "PAYMENT_SERVICE_URL": "http://payment-service:8000",
@@ -126,6 +131,24 @@ def application_sample():
     return health.sample(fetch=fetch)
 
 
+def checkout_windows():
+    services = ("payment-service", "order-service")
+
+    def snapshots():
+        result = {}
+        for service in services:
+            status, body = call(service, "/metrics")
+            result[service] = parse_metrics(body) if status == 200 else None
+        return result
+
+    before = snapshots()
+    started = monotonic()
+    sleep(2)
+    after = snapshots()
+    elapsed = monotonic() - started
+    return [window(before[service], after[service], elapsed) for service in services]
+
+
 def main(output):
     output.parent.mkdir(parents=True, exist_ok=True)
     cluster("create", "namespace", NAMESPACE)
@@ -141,36 +164,65 @@ def main(output):
     before_order = call("order-service", "/orders/preserved")
     before_payment = call("payment-service", "/payments/preserved")
     pod = cluster("get", "pods", "-l", "app=payment-service", "-o", "jsonpath={.items[0].metadata.uid}").strip()
-    cluster("exec", "deployment/payment-service", "--", "python", "-c",
-            "from pathlib import Path; Path('/state/fault').write_text('stuck')")
-    assert call("order-service", "/orders", "POST", {**order, "order_id": "should-fail"})[0] == 503
-    cluster("exec", "deployment/payment-service", "--", "python", "-c",
-            "from pathlib import Path; Path('/state/fault').unlink()")
     cluster("run", "benchmark-load", "--image=" + IMAGE, "--image-pull-policy=Never",
             "--restart=Never", "--command", "--", "python", "-c", LOAD_SCRIPT)
     cluster("wait", "--for=condition=Ready", "pod/benchmark-load", "--timeout=90s")
+    training = []
+    for _ in range(8):
+        payment, _ = checkout_windows()
+        if payment["state"] == "ready" and payment["server_error_ratio"] == 0:
+            training.append(payment)
+    detector = DetectorSet(training)
+    marker = cluster(
+        "exec", "deployment/payment-service", "--", "python", "-c",
+        "from pathlib import Path; marker = 'stuck:' + Path('/state/fault.instance').read_text(); "
+        "Path('/state/fault').write_text(marker); print(marker)",
+    ).strip()
+    interrupted = {**order, "order_id": "interrupted-checkout"}
+    assert call("order-service", "/orders", "POST", interrupted)[0] == 503
+    observations = []
+    for _ in range(2):
+        payment, order_metrics = checkout_windows()
+        prediction = detector.score(payment)[RECOVERY_DETECTOR] if payment["state"] == "ready" else None
+        observations.append({
+            "observed_at": datetime.now(timezone.utc).isoformat(),
+            "prediction": prediction, "payment": payment, "order": order_metrics,
+            "qualifies": payment_recovery_signal(payment, order_metrics, prediction),
+        })
+    decision = all(item["qualifies"] for item in observations)
+    result = {"status": "skipped", "reason": "detector_and_checkout_failure_not_corroborated"}
 
     class ClusterApplicationHealth:
         def sample(self):
             return application_sample()
 
-    result = recover(
-        "payment-service", execute=True, authorized=True, audit_path=output.with_suffix(".jsonl"),
-        runner=controller_runner, application_health=ClusterApplicationHealth(),
-    )
+    if decision:
+        result = recover(
+            "payment-service", execute=True, authorized=True, audit_path=output.with_suffix(".jsonl"),
+            runner=controller_runner, application_health=ClusterApplicationHealth(),
+        )
     after = cluster("get", "pods", "-l", "app=payment-service", "-o", "jsonpath={.items[0].metadata.uid}").strip()
+    persisted_marker = cluster("exec", "deployment/payment-service", "--", "python", "-c",
+                               "from pathlib import Path; print(Path('/state/fault').read_text())").strip()
     order_preserved = call("order-service", "/orders/preserved") == before_order
     payment_preserved = call("payment-service", "/payments/preserved") == before_payment
     replay = call("payment-service", "/payments", "POST", {**order, "payment_id": "preserved"})
     replayed = replay[0] == 201 and json.loads(replay[1]) == json.loads(before_payment[1])
     evidence = {
+        "detector": RECOVERY_DETECTOR, "observations": observations, "restart_requested": decision,
         "controller": result, "pod_replaced": bool(pod and after and pod != after),
+        "fault_marker_preserved": bool(marker) and persisted_marker == marker,
+        "interrupted_checkout_retried": call("order-service", "/orders", "POST", interrupted)[0] == 201,
         "order_preserved": order_preserved, "payment_preserved": payment_preserved,
         "idempotency_replayed": replayed,
     }
     output.write_text(json.dumps(evidence, indent=2), encoding="utf-8")
     print(json.dumps(evidence, indent=2))
-    assert result["status"] == "recovered" and all(value for key, value in evidence.items() if key != "controller")
+    assert result["status"] == "recovered" and all(
+        evidence[key] for key in ("restart_requested", "pod_replaced", "fault_marker_preserved",
+                                  "interrupted_checkout_retried", "order_preserved",
+                                  "payment_preserved", "idempotency_replayed")
+    )
 
 
 if __name__ == "__main__":

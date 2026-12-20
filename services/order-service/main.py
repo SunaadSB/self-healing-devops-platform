@@ -1,5 +1,6 @@
 ﻿import os
 import re
+import ssl
 import time
 from threading import Lock
 
@@ -22,6 +23,8 @@ PAYMENT_SERVICE_URL = os.getenv(
     "PAYMENT_SERVICE_URL", "http://payment-service:8000"
 ).rstrip("/")
 DOWNSTREAM_TIMEOUT = float(os.getenv("DOWNSTREAM_TIMEOUT_SECONDS", "2.0"))
+DIRECT_HTTP = os.getenv("SELF_HEALING_DIRECT_HTTP") == "1"
+DIRECT_TLS_CONTEXT = ssl.create_default_context() if DIRECT_HTTP else None
 
 if not 0.1 <= DOWNSTREAM_TIMEOUT <= 30:
     raise ValueError("DOWNSTREAM_TIMEOUT_SECONDS must be between 0.1 and 30")
@@ -103,6 +106,8 @@ async def get_http_client() -> httpx.AsyncClient:
     return httpx.AsyncClient(
         timeout=httpx.Timeout(DOWNSTREAM_TIMEOUT),
         follow_redirects=False,
+        trust_env=not DIRECT_HTTP,
+        verify=DIRECT_TLS_CONTEXT if DIRECT_HTTP else True,
     )
 
 

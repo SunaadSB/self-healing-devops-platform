@@ -63,6 +63,7 @@ class LocalServices:
             PAYMENT_DECISION="approve",
             PYTHONPATH=str(ROOT),
             PYTHONDONTWRITEBYTECODE="1",
+            SELF_HEALING_DIRECT_HTTP="1",
             SELF_HEALING_STORAGE_PATH=str(self.directory / f"{service}.sqlite3"),
         )
         env.pop("SELF_HEALING_BENCHMARK_FAULT_FILE", None)
@@ -119,10 +120,12 @@ class LocalServices:
 
     async def restart_payment(self):
         service = "payment-service"
-        self.set_fault(None)
         await asyncio.to_thread(self.stop, self.processes[service])
         self.start(service)
         await self.wait_ready()
+
+    def payment_instance(self):
+        return self.fault_path.with_name(self.fault_path.name + ".instance").read_text(encoding="ascii")
 
     async def wait_ready(self):
         async with httpx.AsyncClient(trust_env=False, timeout=0.5) as client:

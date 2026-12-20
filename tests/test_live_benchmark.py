@@ -1,8 +1,24 @@
-from benchmark.detectors import DETECTORS, DetectorSet
+import pytest
+
+from benchmark.detectors import DETECTORS, DetectorSet, payment_recovery_signal
 from benchmark.run import capacity_summary, summarize
 from benchmark.syscalls import read_summary
 from benchmark.telemetry import Counters, parse_metrics, window
 from services.storage import SQLiteRecords
+
+
+@pytest.mark.parametrize(("payment_state", "alert", "checkout_failures", "expected"), [
+    ("ready", True, 1, True),
+    ("ready", False, 1, False),
+    ("ready", True, 0, False),
+    ("unavailable", True, 1, False),
+])
+def test_recovery_requires_fresh_alert_and_checkout_failures(payment_state, alert, checkout_failures, expected):
+    payment = {"state": payment_state, "requests": 5, "server_error_ratio": 1}
+    order = {"state": "ready", "dependencies": {"payment-service": {
+        "calls": 5, "failure_ratio": checkout_failures,
+    }}}
+    assert payment_recovery_signal(payment, order, {"anomaly": alert}) is expected
 
 
 def test_metrics_exclude_scrapes_and_measure_error_classes():
