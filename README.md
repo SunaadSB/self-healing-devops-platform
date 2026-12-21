@@ -15,7 +15,8 @@ recovery, record preservation, an idempotency check, and the successful retry
 of the order interrupted by the fault.
 
 The original service, telemetry, pipeline, advisory, and audit views use fresh lab
-data in this session. The **Benchmark timeline** shows the same run in detail.
+data in this session. The **Benchmark timeline** updates directly below the
+demo controls on the same page.
 The lab reads the services’ Prometheus-format endpoints directly. The standard
 deployment still uses Prometheus and the guarded Kubernetes controller.
 Docker is optional for the laptop showcase. Close the launcher or press

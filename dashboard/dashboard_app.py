@@ -11,7 +11,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from fastapi import FastAPI
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from recovery.recovery_metrics import calculate_recovery_metrics
@@ -127,6 +127,8 @@ def home() -> str:
     page = (DASHBOARD_DIR / "static" / "index.html").read_text(encoding="utf-8")
     if getattr(app.state, "demo", None) is not None:
         panel = (DASHBOARD_DIR / "static" / "demo_panel.html").read_text(encoding="utf-8")
+        benchmark = (DASHBOARD_DIR / "static" / "benchmark_panel.html").read_text(encoding="utf-8")
+        panel = panel.replace("<!-- benchmark-panel -->", benchmark)
         return page.replace("<!-- live-demo-panel -->", panel)
     return page
 
@@ -413,8 +415,12 @@ def pipeline_anomalies() -> dict[str, Any]:
 
 
 @app.get("/benchmark", response_class=HTMLResponse)
-def benchmark_dashboard() -> str:
-    return (DASHBOARD_DIR / "static" / "benchmark.html").read_text(encoding="utf-8")
+def benchmark_dashboard():
+    if getattr(app.state, "demo", None) is not None:
+        return RedirectResponse("/#benchmark-timeline")
+    layout = (DASHBOARD_DIR / "static" / "benchmark.html").read_text(encoding="utf-8")
+    panel = (DASHBOARD_DIR / "static" / "benchmark_panel.html").read_text(encoding="utf-8")
+    return layout.replace("<!-- benchmark-panel -->", panel)
 
 
 @app.get("/api/benchmark")

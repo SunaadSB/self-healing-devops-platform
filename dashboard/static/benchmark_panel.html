@@ -1,0 +1,31 @@
+<style>
+  #benchmark-timeline { margin-top: 20px; padding: clamp(14px, 3vw, 22px); }
+  #benchmark-timeline h2 { font-size: 1.1rem; margin: 15px 0 8px; }
+  #benchmark-timeline section { overflow: auto; }
+  #benchmark-status { color: var(--muted, #b7cbd7); }
+  #benchmark-timeline canvas { width: 100%; height: 200px; background: #161f28; border-radius: 6px; }
+  #benchmark-timeline table { width: 100%; border-collapse: collapse; text-align: left; }
+  #benchmark-timeline th, #benchmark-timeline td { padding: 8px 10px; border-bottom: 1px solid var(--line, #344452); }
+  #benchmark-timeline th { color: var(--muted, #b7cbd7); }
+  .benchmark-window-table { max-height: 330px; overflow: auto; }
+</style>
+<section id="benchmark-timeline" class="card" aria-labelledby="benchmark-heading">
+  <h2 id="benchmark-heading">Benchmark timeline</h2>
+  <p id="benchmark-status" role="status">Waiting for the run</p>
+  <section>
+    <div class="benchmark-window-table"><table><thead><tr><th>Time</th><th>Scenario</th><th>Fault</th><th>Target / Achieved RPS</th><th>p95</th><th>Errors</th><th>Order to Payment</th><th>Payment alerts</th></tr></thead><tbody id="timeline"></tbody></table></div>
+  </section>
+  <h2>Traffic and response time</h2>
+  <p>Request rate in teal, p95 latency in yellow, and injected faults shaded red.</p>
+  <canvas id="chart" aria-label="Achieved requests per second and p95 latency. Exact values appear in the timeline."></canvas>
+  <p id="capacity"></p>
+  <section>
+    <h2>Detector comparison</h2>
+    <table><thead><tr><th>Detector</th><th>Incidents detected</th><th>Healthy windows flagged</th></tr></thead><tbody id="detectors"></tbody></table>
+  </section>
+  <section>
+    <h2>Recovery trials</h2>
+    <table><thead><tr><th>Trial</th><th>Detection</th><th>Restart</th><th>Checkout outcome</th><th>Records preserved</th><th>Retry passed</th><th>Verified in</th></tr></thead><tbody id="recovery"></tbody></table>
+  </section>
+</section>
+<script src="/static/benchmark.js" defer></script>

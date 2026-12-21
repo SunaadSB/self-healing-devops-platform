@@ -2,10 +2,25 @@ from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 
 from benchmark.demo import Demo
 from benchmark.run import save
 from benchmark.telemetry import histogram_p95
+from dashboard import dashboard_app
+
+
+def test_showcase_benchmark_is_embedded_below_the_controls(monkeypatch):
+    monkeypatch.setattr(dashboard_app.app.state, "demo", object(), raising=False)
+    client = TestClient(dashboard_app.app)
+    page = client.get("/")
+    assert page.status_code == 200
+    assert page.text.index('id="demo-controls"') < page.text.index('id="benchmark-timeline"')
+    assert page.text.count('id="benchmark-timeline"') == 1
+    assert '<script src="/static/benchmark.js" defer>' in page.text
+    assert 'href="/benchmark"' not in page.text
+    response = client.get("/benchmark", follow_redirects=False)
+    assert response.headers["location"] == "/#benchmark-timeline"
 
 
 def test_live_showcase_requires_corroborated_windows_before_authorizing(tmp_path):

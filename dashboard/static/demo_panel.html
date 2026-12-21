@@ -2,7 +2,6 @@
   #live-demo{margin-top:22px;padding:clamp(16px,3vw,26px);border-color:#36526d}
   #live-demo h2{font-size:clamp(18px,3vw,26px);margin:0 0 8px}
   #demo-controls{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:16px 0}
-  #demo-controls a{color:var(--cyan);padding:9px}
   #demo-fault:not(:disabled){border-color:#a05056;color:#ffd7d9}
   #demo-repair:not(:disabled){background:#164136;border-color:#38d996;color:#d2ffeb}
   #live-demo dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:10px;margin:12px 0 0}
@@ -17,7 +16,6 @@
   <div id="demo-controls">
     <button type="button" id="demo-fault" disabled>Trigger Payment failure</button>
     <button type="button" id="demo-repair" disabled>Authorize and repair</button>
-    <a href="/benchmark" target="_blank" rel="noopener">Benchmark timeline</a>
   </div>
   <dl>
     <div><dt>Checkout errors</dt><dd id="demo-errors">Waiting</dd></div>
@@ -27,4 +25,5 @@
   </dl>
   <p class="muted" style="margin-bottom:0">Live metrics are scraped from the services’ Prometheus endpoints. Recovery can restart only the Payment process created for this demo.</p>
 </section>
+<!-- benchmark-panel -->
 <script src="/static/demo.js" defer></script>
