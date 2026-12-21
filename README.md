@@ -27,6 +27,9 @@ The **Incident and recovery log** groups the fault cause, detection, approval,
 restart, checkout verification, and any manual clear on the same page.
 Entries are saved in each run's `audit.jsonl`. The dashboard also includes
 recent recorded attempts from previous local demo runs.
+Checkout health, the latest monitoring cycle, and the last restart outcome are
+shown separately. Raw controller audit details can be expanded when needed.
+The backend still writes the audit trail before executing a restart.
 
 The original service, telemetry, pipeline, advisory, and audit views use fresh lab
 data in this session. The **Benchmark timeline** updates directly below the

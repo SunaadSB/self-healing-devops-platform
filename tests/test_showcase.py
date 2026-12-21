@@ -20,11 +20,30 @@ def test_showcase_benchmark_is_embedded_below_the_controls(monkeypatch):
     assert page.status_code == 200
     assert page.text.index('id="demo-controls"') < page.text.index('id="benchmark-timeline"')
     assert page.text.index('id="demo-incidents"') < page.text.index('id="benchmark-timeline"')
+    assert 'id="controller-audit-details"' in page.text
     assert page.text.count('id="benchmark-timeline"') == 1
     assert '<script src="/static/benchmark.js" defer>' in page.text
     assert 'href="/benchmark"' not in page.text
     response = client.get("/benchmark", follow_redirects=False)
     assert response.headers["location"] == "/#benchmark-timeline"
+
+
+def test_latest_monitoring_cycle_and_failed_restart_are_reported_separately(tmp_path, monkeypatch):
+    demo = Demo(tmp_path)
+    demo.phase = "healthy"
+    demo.last_verified = {"verified": False, "outcome_reason": "Persistent simulated outage"}
+    demo.attempts.append(demo.last_verified)
+    monkeypatch.setattr(dashboard_app.app.state, "demo", demo, raising=False)
+    entry = {"phase": "manual_reset", "ended_at": demo.started,
+             "services": {"payment-service": {"state": "ready"}}}
+    demo.publish(entry)
+    pipeline = dashboard_app.pipeline_payload()
+    assert pipeline["latest"]["status"] == "success"
+    assert all(stage["stage"] != "Verify recovery" for stage in pipeline["latest"]["stages"])
+    assert pipeline["latest_recovery_attempt"] == {"status": "failed", "reason": "Persistent simulated outage"}
+    entry["services"]["payment-service"]["state"] = "unavailable"
+    demo.publish(entry)
+    assert demo.history[0]["status"] == "degraded"
 
 
 def test_live_showcase_requires_corroborated_windows_before_authorizing(tmp_path):

@@ -33,7 +33,7 @@ button,select{font:inherit;color:var(--text);background:#182438;border:1px solid
 <div class="grid">
  <div class="card"><div class="metric-label">Healthy services</div><div class="metric-value" id="healthyCount">—</div><div class="metric-sub" id="serviceCountSub">Waiting for overview</div></div>
  <div class="card"><div class="metric-label">Prometheus targets up</div><div class="metric-value" id="targetsCount">—</div><div class="metric-sub" id="targetsSub">Waiting for monitoring data</div></div>
- <div class="card"><div class="metric-label">Pipeline status</div><div class="metric-value" id="pipelineStatus">—</div><div class="metric-sub" id="pipelineSub">Waiting for pipeline API</div></div>
+ <div class="card"><div class="metric-label" id="pipeline-status-label">Pipeline status</div><div class="metric-value" id="pipelineStatus">—</div><div class="metric-sub" id="pipelineSub">Waiting for pipeline API</div></div>
  <div class="card"><div class="metric-label">Anomalies reported</div><div class="metric-value" id="anomalyCount">—</div><div class="metric-sub">Latest anomaly feed</div></div>
 </div>
 
@@ -42,7 +42,7 @@ button,select{font:inherit;color:var(--text);background:#182438;border:1px solid
 
 <div class="sectionhead"><div><h2>Pipeline intelligence</h2><p>Recent runs, stages, and anomaly signals</p></div></div>
 <div class="two">
- <div class="card"><div class="cardtop"><h3>Latest pipeline run</h3><span id="pipelineBadge" class="pill">Loading</span></div><div id="pipelineSummary" class="stack" style="margin-top:13px"><div class="empty">Loading pipeline…</div></div><div id="stages" class="stagegrid" style="margin-top:12px"></div></div>
+ <div class="card"><div class="cardtop"><h3 id="pipeline-run-heading">Latest pipeline run</h3><span id="pipelineBadge" class="pill">Loading</span></div><div id="pipelineSummary" class="stack" style="margin-top:13px"><div class="empty">Loading pipeline…</div></div><div id="stages" class="stagegrid" style="margin-top:12px"></div><p id="pipeline-recovery-summary" class="muted" hidden></p></div>
  <div class="card"><div class="cardtop"><h3>Anomaly feed</h3><span class="pill">Read-only</span></div><div id="anomalies" class="stack" style="margin-top:13px"><div class="empty">Loading anomalies…</div></div></div>
 </div>
 
@@ -56,8 +56,8 @@ button,select{font:inherit;color:var(--text);background:#182438;border:1px solid
 <div class="sectionhead"><div><h2>Prometheus targets</h2><p>Scrape target status reported by the overview API</p></div></div>
 <div class="card"><div id="targets" class="stack"><div class="empty">Loading target list…</div></div></div>
 
-<div class="sectionhead"><div><h2>Recovery audit and safety</h2><p>Display of reported controller state only — no action buttons execute recovery</p></div></div>
-<div class="card safety"><div class="cardtop"><h3>Recovery controller audit</h3><span class="pill warn">Execution guarded</span></div><div id="audit" class="stack" style="margin-top:13px"><div class="empty">Loading recovery audit data…</div></div></div>
+<div class="sectionhead"><div><h2>Recovery audit and safety</h2></div></div>
+<details id="controller-audit-details" class="card safety" open><summary style="cursor:pointer">Controller audit details</summary><div id="audit" class="stack" style="margin-top:13px"><div class="empty">Loading recovery audit data…</div></div></details>
 
 <div class="sectionhead"><div><h2>API diagnostics</h2><p>Per-endpoint results help identify missing or unavailable backend routes</p></div></div>
 <div class="card"><div class="tablewrap"><table><thead><tr><th>Endpoint</th><th>Result</th><th>Details</th></tr></thead><tbody id="apiTable"></tbody></table></div></div>
@@ -184,9 +184,16 @@ function unwrapRun(data){
 function renderPipeline(data,history){
   const root=obj(data);
   const run=unwrapRun(root);
+  const localDemo=root.safety?.mode==="local_demo";
   const status=first(run,["status","state","result","conclusion"],first(root,["status","state"],"Unknown"));
   $("pipelineStatus").textContent=String(status);
-  $("pipelineSub").textContent=first(run,["run_id","id","pipeline_id","updated_at","timestamp"],"Latest reported run");
+  $("pipelineSub").textContent=localDemo?"Telemetry, scoring and advisory output"
+    :first(run,["run_id","id","pipeline_id","updated_at","timestamp"],"Latest reported run");
+  const recovery=$("pipeline-recovery-summary");
+  recovery.hidden=!localDemo;
+  const attempt=root.latest_recovery_attempt;
+  recovery.textContent=attempt ? "Last restart outcome — "+attempt.status+(attempt.reason?" · "+attempt.reason:"")
+    : "No restart attempted in this run.";
   $("pipelineBadge").className="pill "+pillClass(status);
   $("pipelineBadge").textContent=String(status);
   const details=Object.entries(run).filter(([k,v])=>!["stages","steps","jobs","tasks","results","history"].includes(k)&&v!==null&&typeof v!=="object").slice(0,8);

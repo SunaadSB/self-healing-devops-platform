@@ -14,11 +14,14 @@
 
   element("pipeline-safety").textContent =
     "This session uses disposable local services. The advisory pipeline cannot restart a cluster.";
+  element("pipeline-status-label").textContent = "Monitoring pipeline";
+  element("pipeline-run-heading").textContent = "Latest monitoring cycle";
+  element("controller-audit-details").open = false;
 
   const phases = {
     starting: ["Starting", "Starting the User, Order, and Payment services.", "warn"],
     training: ["Learning baseline", "Collecting healthy checkout traffic and training the detectors.", "warn"],
-    healthy: ["Healthy", "Checkout is processing requests. Trigger Payment failure when you are ready.", "good"],
+    healthy: ["Checkout healthy", "Checkout is processing requests. Trigger Payment failure when you are ready.", "good"],
     control_queued: ["Check queued", "Waiting for the next workload window.", "warn"],
     control_running: ["Checking policy", "Collecting evidence for the selected scenario.", "warn"],
     injecting: ["Injecting fault", "The next measurement window will capture the fault.", "warn"],

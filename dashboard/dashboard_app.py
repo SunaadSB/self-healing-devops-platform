@@ -379,11 +379,16 @@ def pipeline_payload() -> dict[str, Any]:
     runs = read_pipeline_runs()
     latest = runs[0] if runs else None
     demo = getattr(app.state, "demo", None)
+    attempt = demo.attempts[-1] if demo is not None and demo.attempts else None
     return {
         "latest": latest,
         "history": runs,
         "anomalies": read_anomaly_counts(),
         "recommendations": read_recommendations(),
+        "latest_recovery_attempt": {
+            "status": "verified" if attempt["verified"] else "failed",
+            "reason": attempt.get("outcome_reason"),
+        } if attempt is not None else None,
         "safety": {
             "mode": "local_demo" if demo is not None else "advisory_only",
             "automatic_recovery_enabled": False,

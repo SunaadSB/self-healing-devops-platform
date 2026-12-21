@@ -120,15 +120,16 @@ class Demo:
         self.publish(entry)
 
     def publish(self, entry):
+        training = entry["phase"] == "training"
+        incomplete = any(sample["state"] in {"unavailable", "counter_reset"} for sample in entry["services"].values())
+        collection_status = "degraded" if incomplete else "success"
         stages = [
-            {"stage": "Collect live metrics", "status": "success"},
-            {"stage": "Score trained detectors", "status": "success" if entry["phase"] != "training" else "running"},
+            {"stage": "Collect live metrics", "status": collection_status},
+            {"stage": "Score trained detectors", "status": "running" if training else collection_status},
             {"stage": "Generate advisory", "status": "success"},
         ]
-        if self.last_verified:
-            stages.append({"stage": "Verify recovery", "status": "success" if self.last_verified["verified"] else "failed"})
         latest = {
-            "run_id": self.run_id, "status": "failed" if self.phase == "failed" else stages[-1]["status"],
+            "run_id": self.run_id, "status": "running" if training else collection_status,
             "mode": "local demonstration", "started_at": self.started,
             "completed_at": entry["ended_at"], "stages": stages,
         }
@@ -195,6 +196,11 @@ class Demo:
         except Exception as exc:
             self.error = f"{type(exc).__name__}: {exc}"
             self.phase = "failed"
+            self.history.appendleft({
+                "run_id": self.run_id, "status": "failed", "mode": "local demonstration",
+                "started_at": self.started, "completed_at": stamp(), "error": self.error,
+                "stages": [{"stage": "Monitoring loop", "status": "failed"}],
+            })
             if self.incident_id is not None:
                 with suppress(OSError):
                     self.log_incident("Demo interrupted", self.error, status="interrupted", outcome_reason=self.error)
@@ -329,7 +335,7 @@ class Demo:
             **audit, "timestamp": stamp(), "status": outcome, "reason": reason,
             "verification": result,
         })
-        self.publish(self.windows[-1])
+        save(self.directory / "report.json", self.report())
 
     def metric_history(self, service, minutes):
         series = {name: {"ok": True, "points": [], "available": False}
