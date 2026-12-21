@@ -5,6 +5,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from benchmark.demo import Demo
+from benchmark.detectors import RECOVERY_DETECTOR
 from benchmark.run import save
 from benchmark.telemetry import histogram_p95
 from dashboard import dashboard_app
@@ -32,7 +33,7 @@ def test_live_showcase_requires_corroborated_windows_before_authorizing(tmp_path
     demo.alert_at = None
     payment = {
         "state": "ready", "requests": 5, "server_error_ratio": 1,
-        "detectors": {"median_mad": {"anomaly": True}},
+        "detectors": {RECOVERY_DETECTOR: {"anomaly": True}, "median_mad": {"anomaly": False}},
     }
     dependency = {"calls": 5, "failure_ratio": 1}
     observation = {"services": {"payment-service": payment, "order-service": {

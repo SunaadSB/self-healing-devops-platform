@@ -44,9 +44,16 @@ between repetitions. The simulated fault targets one Payment process instance.
 The same fault marker remains present during verification in both trials. The
 control keeps failing and a replacement process receives a new instance ID.
 
-A median/MAD detector trained on healthy windows must flag Payment in two
-consecutive fresh windows. Both must also show Payment server errors and failed
-Payment calls from Order. Verification requires a new process instance, two
+The recovery policy uses an Isolation Forest fitted on healthy windows. Its
+input is the larger of the server-error ratio divided by 5% and mean response
+time divided by 200 ms. These reference values put the two inputs on the same
+scale. A window must exceed the healthy 95th-percentile input and reach the
+fitted forest's anomaly score at the upper edge of the training data. This recovery configuration is separate from
+the raw-feature Isolation Forest in the detector comparison.
+
+The paired benchmark requires two consecutive fresh windows with an alert and
+corroborating Payment errors and failed Payment calls from Order. The browser
+showcase requires three windows and operator approval. Verification requires a new process instance, two
 healthy workload windows, the original records, idempotency replay, and a
 successful retry of a checkout that failed during the fault. The report gives
 detection time, restart duration, and time to verified checkout recovery for

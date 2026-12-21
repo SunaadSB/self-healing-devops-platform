@@ -9,7 +9,7 @@ The platform demonstrates an end-to-end workflow: collect service telemetry, pre
 On Windows, open `Start-Live-Demo.cmd`. It starts the original dashboard and
 three isolated services and opens the dashboard in your default browser.
 Wait for **Healthy**, click **Trigger Payment failure**, and watch checkout
-errors and the detectors. Once **Repair ready** appears, the checkout remains
+errors and the Isolation Forest alert. Once **Repair ready** appears, the checkout remains
 broken until you click **Authorize and repair**. The dashboard shows checkout
 recovery, record preservation, an idempotency check, and the successful retry
 of the order interrupted by the fault.
@@ -36,8 +36,8 @@ python -m benchmark.run --output runs/recovery --seconds 3 --training-windows 12
 
 The runner starts disposable services and writes `runs/recovery/report.json`.
 It compares an untreated checkout fault with a guarded restart driven by a
-median/MAD alert corroborated by fresh Payment and Order telemetry. The
-Isolation Forest experiments below remain part of the detector comparison.
+Isolation Forest alert corroborated by fresh Payment and Order telemetry. The
+median/MAD and Local Outlier Factor results remain comparison baselines.
 Use a fresh output directory for each run. Docker is optional for the local
 demonstration. The GitHub workflow also validates Docker and a disposable Kind
 cluster. See the [benchmark documentation](docs/LIVE_BENCHMARK.md).

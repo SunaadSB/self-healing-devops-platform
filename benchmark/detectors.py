@@ -4,7 +4,7 @@ from time import perf_counter_ns
 
 FEATURES = ("server_error_ratio", "mean_latency_seconds")
 DETECTORS = ("isolation_forest", "local_outlier_factor", "median_mad")
-RECOVERY_DETECTOR = "median_mad"
+RECOVERY_DETECTOR = "isolation_forest_recovery"
 
 
 def payment_recovery_signal(payment, order, prediction):
@@ -22,6 +22,11 @@ def payment_recovery_signal(payment, order, prediction):
 
 def features(sample):
     return [sample[feature] for feature in FEATURES]
+
+
+def recovery_severity(error_ratio, latency_seconds):
+    """Project either reliability or latency degradation onto the upper tail."""
+    return max(error_ratio / 0.05, latency_seconds / 0.20)
 
 
 class DetectorSet:
@@ -48,6 +53,18 @@ class DetectorSet:
         }
         for model in self.models.values():
             model.fit(baseline)
+        recovery_baseline = np.array([
+            [recovery_severity(error_ratio, latency)] for error_ratio, latency in baseline
+        ])
+        self.recovery_model = IsolationForest(random_state=42)
+        self.recovery_model.fit(recovery_baseline)
+        self.recovery_upper_tail = float(np.quantile(recovery_baseline, 0.95))
+        healthy_max = float(recovery_baseline.max())
+        # A tree's score stops changing beyond its outermost split. Use the fitted
+        # score at the high healthy edge, and disregard the lower tail.
+        self.recovery_score_threshold = -float(self.recovery_model.score_samples(
+            [[healthy_max]]
+        )[0])
 
     def score(self, sample):
         import numpy as np
@@ -65,6 +82,15 @@ class DetectorSet:
         score = float(np.max((values - self.median) / self.scale)) - 5
         observations["median_mad"] = {
             "score": score, "anomaly": score > 0,
+            "scoring_microseconds": (perf_counter_ns() - started) / 1_000,
+        }
+        started = perf_counter_ns()
+        severity = float(recovery_severity(*values))
+        score = -float(self.recovery_model.score_samples([[severity]])[0])
+        observations[RECOVERY_DETECTOR] = {
+            "score": score,
+            "threshold": self.recovery_score_threshold,
+            "anomaly": severity > self.recovery_upper_tail and score >= self.recovery_score_threshold,
             "scoring_microseconds": (perf_counter_ns() - started) / 1_000,
         }
         return observations

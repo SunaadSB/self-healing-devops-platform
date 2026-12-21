@@ -1,6 +1,8 @@
+import json
+
 import pytest
 
-from benchmark.detectors import DETECTORS, DetectorSet, payment_recovery_signal
+from benchmark.detectors import DETECTORS, RECOVERY_DETECTOR, DetectorSet, payment_recovery_signal
 from benchmark.run import capacity_summary, summarize
 from benchmark.syscalls import read_summary
 from benchmark.telemetry import Counters, parse_metrics, window
@@ -59,12 +61,27 @@ def test_scores_three_detectors_without_refitting(monkeypatch):
     detectors = DetectorSet(baseline)
     fault = {"server_error_ratio": 0.4, "mean_latency_seconds": 0.8}
     result = detectors.score(fault)
-    assert set(result) == set(DETECTORS)
+    assert set(result) == {*DETECTORS, RECOVERY_DETECTOR}
     second = detectors.score(fault)
     assert {name: item["score"] for name, item in result.items()} == {
         name: item["score"] for name, item in second.items()
     }
     assert result["median_mad"]["anomaly"]
+
+
+def test_recovery_isolation_forest_flags_fast_errors_from_a_zero_error_baseline(monkeypatch):
+    monkeypatch.setenv("LOKY_MAX_CPU_COUNT", "1")
+    baseline = [
+        {"server_error_ratio": 0, "mean_latency_seconds": latency / 1000}
+        for latency in range(20, 28)
+    ]
+    detectors = DetectorSet(baseline)
+    healthy = detectors.score(baseline[len(baseline) // 2])[RECOVERY_DETECTOR]
+    assert healthy["anomaly"] is False
+    fast_error = {"server_error_ratio": 1, "mean_latency_seconds": 0.003}
+    alert = detectors.score(fast_error)[RECOVERY_DETECTOR]
+    assert alert["anomaly"] is True
+    assert json.loads(json.dumps(alert)) == alert
 
 
 def test_scorecard_reports_first_alert_per_incident():

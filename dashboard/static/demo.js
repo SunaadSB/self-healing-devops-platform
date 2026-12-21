@@ -15,8 +15,8 @@
     training: ["Learning baseline", "Collecting healthy checkout traffic and training the detectors.", "warn"],
     healthy: ["Healthy", "Checkout is processing requests. Trigger Payment failure when you are ready.", "good"],
     injecting: ["Injecting fault", "The next measurement window will capture the fault.", "warn"],
-    fault: ["Checkout failing", "Waiting for the detector and checkout metrics to agree.", "bad"],
-    repair_ready: ["Repair ready", "The alert and checkout failures agree. Checkout stays broken until you authorize a restart.", "bad"],
+    fault: ["Checkout failing", "Waiting for Isolation Forest and checkout metrics to agree.", "bad"],
+    repair_ready: ["Repair ready", "Isolation Forest flagged Payment and checkout failures confirmed it. Authorize a restart when ready.", "bad"],
     repair_queued: ["Authorized", "A guarded Payment restart is queued.", "warn"],
     repairing: ["Restarting Payment", "Replacing the faulty Payment process.", "warn"],
     verifying: ["Verifying", "Checking checkout traffic, stored records, and retry of the interrupted order.", "warn"],
@@ -41,7 +41,7 @@
     const rate = entry?.workload?.error_ratio;
     element("demo-errors").textContent = rate == null ? "Waiting" : Math.round(rate * 100) + "%";
     element("demo-baseline").textContent = detector(scores.median_mad);
-    element("demo-forest").textContent = detector(scores.isolation_forest);
+    element("demo-forest").textContent = detector(scores.isolation_forest_recovery);
     element("demo-lof").textContent = detector(scores.local_outlier_factor);
     const mark = data.phase + "/" + (entry?.ended_at || "");
     if (mark !== observed) {
