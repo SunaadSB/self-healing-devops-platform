@@ -193,10 +193,14 @@ class Experiment:
 def summarize(records):
     scores = {}
     tests = [record for record in records if record["scenario"] in SCENARIOS]
-    for detector in DETECTORS:
+    for detector in (*DETECTORS, RECOVERY_DETECTOR):
         incidents = {}
         false_windows = 0
         healthy_windows = 0
+        healthy_seconds = 0.0
+        false_alerts = 0
+        previous_healthy_alert = False
+        previous_healthy_trial = None
         scoring_times = []
         for record in tests:
             metrics = record["services"]["payment-service"]
@@ -204,8 +208,16 @@ def summarize(records):
             if result and "scoring_microseconds" in result:
                 scoring_times.append(result["scoring_microseconds"])
             if record["scenario"] == "healthy" and result:
+                if previous_healthy_trial != record["repetition"]:
+                    previous_healthy_alert = False
+                previous_healthy_trial = record["repetition"]
                 healthy_windows += 1
                 false_windows += int(result["anomaly"])
+                false_alerts += int(result["anomaly"] and not previous_healthy_alert)
+                previous_healthy_alert = result["anomaly"]
+                healthy_seconds += record["ended_seconds"] - record["started_seconds"]
+            else:
+                previous_healthy_alert = False
             if record["fault"] and record["fault"] != "missing_telemetry":
                 key = (record["scenario"], record["repetition"])
                 incident = incidents.setdefault(key, {
@@ -214,11 +226,18 @@ def summarize(records):
                 })
                 if result and result["anomaly"] and incident["delay_seconds"] is None:
                     incident["delay_seconds"] = record["ended_seconds"] - incident["began_seconds"]
+        delays = [incident["delay_seconds"] for incident in incidents.values()
+                  if incident["delay_seconds"] is not None]
         scores[detector] = {
             "healthy_windows_scored": healthy_windows,
             "healthy_windows_flagged": false_windows,
-            "incidents_detected": sum(incident["delay_seconds"] is not None for incident in incidents.values()),
+            "healthy_seconds_scored": healthy_seconds,
+            "healthy_alert_episodes": false_alerts,
+            "false_alerts_per_hour": false_alerts * 3600 / healthy_seconds if healthy_seconds else None,
+            "incidents_detected": len(delays),
             "incidents_tested": len(incidents),
+            "incident_recall": len(delays) / len(incidents) if incidents else None,
+            "median_detection_seconds": median(delays) if delays else None,
             "scoring_p50_microseconds": percentile(scoring_times, 0.5),
             "incidents": list(incidents.values()),
         }
@@ -421,6 +440,11 @@ async def run(args):
                 detectors, report["training_data_sha256"] = await train_detectors(
                     experiment, record, args.training_windows,
                 )
+                report["healthy_holdout_windows"] = args.healthy_holdout_windows
+                holdout_rates = (3, 6, 12, 18)
+                for index in range(args.healthy_holdout_windows):
+                    rate = holdout_rates[index % len(holdout_rates)]
+                    record(await experiment.collect(rate, "healthy_holdout", "healthy", 0, detectors=detectors))
                 for repetition in range(1, args.repetitions + 1):
                     for scenario in args.scenarios:
                         for index, rate in enumerate(TRAFFIC):
@@ -459,6 +483,8 @@ def main():
     parser.add_argument("--scenarios", nargs="+", choices=SCENARIOS, default=SCENARIOS)
     parser.add_argument("--repetitions", type=int, default=3)
     parser.add_argument("--training-windows", type=int, default=16)
+    parser.add_argument("--healthy-holdout-windows", type=int, default=0,
+                        help="Extra healthy windows scored after training using varied checkout rates")
     parser.add_argument("--concurrency", type=int, default=16)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--capacity", type=int, nargs="+", metavar="RPS")
@@ -475,6 +501,10 @@ def main():
     if args.capacity and (any(not 0 <= rate <= 200 for rate in args.capacity)
                           or args.capacity != sorted(set(args.capacity))):
         parser.error("capacity requires distinct ascending rates between 0 and 200")
+    if not 0 <= args.healthy_holdout_windows <= 120 or (
+        args.healthy_holdout_windows and (args.recovery or args.capacity)
+    ):
+        parser.error("healthy holdout is limited to 0–120 windows in the detector benchmark")
     if args.strace and (not sys.platform.startswith("linux") or not shutil.which("strace")
                         or len(args.capacity or []) != 1):
         parser.error("strace requires Linux, the strace executable, and exactly one capacity rate")

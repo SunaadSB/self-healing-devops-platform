@@ -19,7 +19,7 @@ import uvicorn
 from fastapi import APIRouter, HTTPException, Request
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from benchmark.detectors import RECOVERY_DETECTOR, payment_recovery_signal
+from benchmark.detectors import RECOVERY_DETECTOR, payment_recovery_blocker
 from benchmark.local import LocalServices
 from benchmark.run import Experiment, replace_report, save, stamp, summarize, train_detectors
 from recovery.decision_engine import generate_recommendations
@@ -27,6 +27,7 @@ from recovery.recovery_controller import write_audit
 from recovery.recovery_metrics import calculate_recovery_metrics
 
 router = APIRouter(prefix="/api/demo")
+CONTROL_WINDOWS = {"spike": (20, False, "healthy"), "telemetry": (5, True, "missing_telemetry")}
 
 
 class Demo:
@@ -45,6 +46,10 @@ class Demo:
         self.error = None
         self.fault_started = None
         self.last_verified = None
+        self.control = None
+        self.controls = []
+        self.milestones = []
+        self.persistent_fault = False
 
     def status(self):
         current = self.windows[-1] if self.windows else None
@@ -52,18 +57,34 @@ class Demo:
             "phase": self.phase, "windows": len(self.windows), "error": self.error,
             "confirmations": self.confirmations, "last_window": current,
             "verification": self.last_verified,
+            "control": self.control,
+            "milestones": self.milestones,
+            "persistent_fault": self.persistent_fault,
             "recommendations": self.recommendations[-3:],
         }
 
     def queue(self, action):
-        if action == "fault" and self.phase in {"healthy", "recovered"}:
+        if action in {"fault", "persistent"} and self.phase in {"healthy", "recovered"}:
             self.phase = "injecting"
+            self.persistent_fault = action == "persistent"
             self.last_verified = None
+            self.control = None
+            self.milestones = []
+        elif action in CONTROL_WINDOWS and self.phase in {"healthy", "recovered"}:
+            self.control = {"scenario": action, "status": "sampling"}
+            self.phase = "control_queued"
         elif action == "repair" and self.phase == "repair_ready":
+            self.approved_at = time.monotonic()
+            self.mark("Restart approved", self.approved_at)
             self.phase = "repair_queued"
+        elif action == "clear" and self.phase == "repair_failed":
+            self.phase = "clearing_fault"
         else:
             raise HTTPException(409, "Wait for the current demo step to finish.")
         return self.status()
+
+    def mark(self, event, moment):
+        self.milestones.append({"event": event, "elapsed_seconds": moment - self.fault_started})
 
     def record(self, entry):
         self.windows.append(entry)
@@ -107,7 +128,7 @@ class Demo:
         windows = list(self.windows)
         return {
             "run_id": self.run_id, "status": self.phase, "records": windows,
-            "detectors": summarize(windows), "recovery": self.attempts,
+            "detectors": summarize(windows), "recovery": self.attempts, "controls": self.controls,
         }
 
     async def run(self):
@@ -125,10 +146,11 @@ class Demo:
                     if self.phase == "injecting":
                         self.confirmations = 0
                         self.instance = lab.payment_instance()
-                        self.marker = f"stuck:{self.instance}"
+                        self.marker = "outage" if self.persistent_fault else f"stuck:{self.instance}"
                         self.fault_started = time.monotonic()
                         self.fault_started_at = stamp()
                         self.alert_at = None
+                        self.mark("Fault injected", self.fault_started)
                         lab.set_fault(self.marker)
                         self.phase = "fault"
                         self.interrupted_order = {
@@ -141,10 +163,17 @@ class Demo:
                     if self.phase == "repair_queued":
                         await self.repair(experiment, detectors)
                         continue
+                    if self.phase == "control_queued":
+                        await self.run_control(experiment, detectors)
+                        continue
+                    if self.phase == "clearing_fault":
+                        await self.clear_fault(experiment, detectors)
+                        continue
                     phase = self.phase
-                    scenario = "outage" if phase in {"fault", "repair_ready"} else "healthy"
+                    active_fault = phase in {"fault", "repair_ready", "repair_failed"}
+                    scenario = "outage" if active_fault else "healthy"
                     entry = await experiment.collect(5, phase, scenario, len(self.attempts) + 1,
-                        fault=self.marker if phase in {"fault", "repair_ready"} else None,
+                        fault=self.marker if active_fault else None,
                         detectors=detectors, preserve_fault=True)
                     if self.phase in {"fault", "repair_ready", "repair_queued"}:
                         self.observe(entry)
@@ -158,14 +187,49 @@ class Demo:
         payment = entry["services"]["payment-service"]
         order = entry["services"]["order-service"]
         prediction = payment.get("detectors", {}).get(RECOVERY_DETECTOR)
-        corroborated = payment_recovery_signal(payment, order, prediction)
+        corroborated = payment_recovery_blocker(payment, order, prediction) is None
         if prediction and prediction["anomaly"] and self.alert_at is None:
-            self.alert_at = time.monotonic() - self.fault_started
+            now = time.monotonic()
+            self.alert_at = now - self.fault_started
+            self.mark("Isolation Forest alert", now)
         self.confirmations = min(3, self.confirmations + 1) if corroborated else 0
         if self.confirmations == 3 and self.phase == "fault":
+            self.ready_at = time.monotonic()
+            self.mark("Repair ready", self.ready_at)
             self.phase = "repair_ready"
         elif not corroborated and self.phase in {"repair_ready", "repair_queued"}:
             self.phase = "fault"
+
+    async def run_control(self, experiment, detectors):
+        self.phase = "control_running"
+        action = self.control["scenario"]
+        rate, hidden, scenario = CONTROL_WINDOWS[action]
+        entry = await experiment.collect(rate, action, scenario, len(self.attempts) + 1,
+            hidden=hidden, detectors=detectors, preserve_fault=True)
+        payment = entry["services"]["payment-service"]
+        prediction = payment.get("detectors", {}).get(RECOVERY_DETECTOR)
+        blocker = payment_recovery_blocker(payment, entry["services"]["order-service"], prediction)
+        self.control = {
+            "scenario": action, "status": "held", "restart_attempted": False,
+            "alert": prediction["anomaly"] if prediction else None,
+            "reason": blocker or "one observation is insufficient to authorize a repair",
+            "checkout_error_ratio": entry["workload"]["error_ratio"],
+        }
+        self.controls.append(self.control)
+        self.phase = "recovered" if self.last_verified and self.last_verified["verified"] else "healthy"
+        self.record(entry)
+
+    async def clear_fault(self, experiment, detectors):
+        experiment.lab.set_fault(None)
+        entry = await experiment.collect(5, "manual_reset", "live_checkout", len(self.attempts),
+            detectors=detectors, preserve_fault=True)
+        if entry["workload"]["error_ratio"] == 0 and entry["workload"]["successes"] >= 3:
+            self.phase = "healthy"
+            self.error = None
+        else:
+            self.phase = "repair_failed"
+            self.error = "The demo fault was cleared, but checkout is still failing."
+        self.record(entry)
 
     async def repair(self, experiment, detectors):
         self.phase = "repairing"
@@ -179,23 +243,28 @@ class Demo:
         path = self.directory / "audit.jsonl"
         write_audit(path, audit)
         result = {
-            "scenario": "stuck_with_recovery", "repetition": len(self.attempts) + 1,
+            "scenario": "persistent_outage" if self.persistent_fault else "stuck_with_recovery",
+            "repetition": len(self.attempts) + 1,
             "detector": RECOVERY_DETECTOR, "fault_started_at": self.fault_started_at,
             "detection_seconds": self.alert_at, "restart_requested_at": started,
-            "restart_attempted": True, "fault_checkout_status": self.interrupted_status,
+            "approval_wait_seconds": self.approved_at - self.ready_at,
+            "restart_attempted": True, "restart_completed": False, "fault_checkout_status": self.interrupted_status,
             "verified": False,
         }
         try:
             restart_started = time.monotonic()
+            self.mark("Restart started", restart_started)
             await lab.restart_payment()
-            result.update(restart_seconds=time.monotonic() - restart_started,
+            restart_finished = time.monotonic()
+            self.mark("Restart completed", restart_finished)
+            result.update(restart_completed=True, restart_seconds=restart_finished - restart_started,
                 process_replaced=lab.payment_instance() != self.instance,
                 fault_marker_preserved=lab.fault_path.read_text(encoding="ascii") == self.marker)
             self.phase = "verifying"
             checks = []
             for _ in range(2):
                 entry = await experiment.collect(5, "verifying", "live_checkout", 1,
-                    detectors=detectors, preserve_fault=True)
+                    fault=self.marker if self.persistent_fault else None, detectors=detectors, preserve_fault=True)
                 self.record(entry)
                 checks.append(entry)
             cleared = all(
@@ -209,12 +278,19 @@ class Demo:
             ).status_code == 201
             result.update(symptom_cleared=cleared, records_preserved=preserved, interrupted_checkout_retried=retry)
             result["verified"] = all((cleared, preserved, retry, result["process_replaced"], result["fault_marker_preserved"]))
+            result["verification_seconds"] = time.monotonic() - restart_finished
         except (OSError, RuntimeError, httpx.HTTPError) as exc:
             result["error"] = str(exc)
+        completed = time.monotonic()
+        self.mark("Checkout verified" if result["verified"] else "Recovery failed", completed)
         if result["verified"]:
-            result["seconds_to_verified_recovery"] = time.monotonic() - self.fault_started
-        self.phase = "recovered" if result["verified"] else "failed"
-        self.error = None if result["verified"] else result.get("error", "Recovery checks did not pass.")
+            result["seconds_to_verified_recovery"] = completed - self.fault_started
+            result["seconds_excluding_approval_wait"] = (
+                result["seconds_to_verified_recovery"] - result["approval_wait_seconds"]
+            )
+        result["milestones"] = list(self.milestones)
+        self.phase = "recovered" if result["verified"] else "repair_failed"
+        self.error = None if result["verified"] else result.get("error", "Checkout verification failed. No automatic retry was scheduled.")
         self.last_verified = result
         self.attempts.append(result)
         write_audit(path, {
@@ -278,7 +354,7 @@ async def action(request: Request, action: str):
     expected = f"{request.url.scheme}://{request.url.netloc}"
     if request.headers.get("origin") != expected:
         raise HTTPException(403, "Open the loopback dashboard to operate the demo.")
-    if action not in {"fault", "repair"}:
+    if action not in {"fault", "persistent", "repair", "clear", *CONTROL_WINDOWS}:
         raise HTTPException(404)
     return request.app.state.demo.queue(action)
 

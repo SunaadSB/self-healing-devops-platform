@@ -14,6 +14,16 @@ broken until you click **Authorize and repair**. The dashboard shows checkout
 recovery, record preservation, an idempotency check, and the successful retry
 of the order interrupted by the fault.
 
+**Test traffic spike** and **Test missing telemetry** show why the repair
+policy holds off. The dashboard shows whether Isolation Forest alerted or
+telemetry was unavailable. During a repair the same page shows detection,
+approval wait, restart, and verification timings.
+
+**Trigger persistent failure** keeps the demo fault active across a restart.
+Authorize one restart and watch checkout verification fail. The demo blocks a
+second restart. Use **Clear simulated fault** to resume healthy checkout
+traffic without a second restart. The failed attempt stays in the audit.
+
 The original service, telemetry, pipeline, advisory, and audit views use fresh lab
 data in this session. The **Benchmark timeline** updates directly below the
 demo controls on the same page.

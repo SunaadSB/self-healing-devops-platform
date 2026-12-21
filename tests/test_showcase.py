@@ -5,7 +5,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from benchmark.demo import Demo
-from benchmark.detectors import RECOVERY_DETECTOR
+from benchmark.detectors import RECOVERY_DETECTOR, payment_recovery_blocker
 from benchmark.run import save
 from benchmark.telemetry import histogram_p95
 from dashboard import dashboard_app
@@ -61,6 +61,23 @@ def test_histogram_p95_uses_only_current_window_observations():
         {0.1: 108, 0.2: 120, infinity: 120},
     ) == pytest.approx(0.15)
     assert histogram_p95({infinity: 5}, {infinity: 5}) is None
+
+
+def test_missing_metrics_and_successful_checkout_block_restart():
+    order = {"state": "ready", "dependencies": {"payment-service": {"calls": 12, "failure_ratio": 0}}}
+    assert "fresh" in payment_recovery_blocker({"state": "unavailable"}, order, None)
+    payment = {"state": "ready", "requests": 12, "server_error_ratio": 0}
+    assert "50%" in payment_recovery_blocker(payment, order, {"anomaly": True})
+
+
+def test_failed_repair_cannot_be_retried_without_clearing_fault(tmp_path):
+    demo = Demo(tmp_path)
+    demo.phase = "healthy"
+    assert demo.queue("persistent")["persistent_fault"] is True
+    demo.phase = "repair_failed"
+    with pytest.raises(HTTPException, match="Wait for the current demo step"):
+        demo.queue("repair")
+    assert demo.queue("clear")["phase"] == "clearing_fault"
 
 
 def test_report_survives_a_temporary_reader_lock(tmp_path, monkeypatch):

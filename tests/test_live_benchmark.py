@@ -90,7 +90,7 @@ def test_scorecard_reports_first_alert_per_incident():
             "scenario": scenario, "fault": fault, "repetition": 1,
             "started_seconds": time, "ended_seconds": time + 1,
             "services": {"payment-service": {
-                "detectors": {name: {"anomaly": flagged} for name in DETECTORS},
+                "detectors": {name: {"anomaly": flagged} for name in (*DETECTORS, RECOVERY_DETECTOR)},
             }},
         }
 
@@ -107,6 +107,10 @@ def test_scorecard_reports_first_alert_per_incident():
         assert result["incidents_tested"] == 2
         assert result["incidents_detected"] == 1
         assert result["incidents"][0]["delay_seconds"] == 2
+        assert result["incident_recall"] == 0.5
+        assert result["median_detection_seconds"] == 2
+        assert result["healthy_alert_episodes"] == 1
+        assert result["false_alerts_per_hour"] == 3600
 
 
 def test_storage_preserves_completed_records_across_reopen(tmp_path):

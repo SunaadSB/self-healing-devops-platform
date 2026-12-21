@@ -7,17 +7,22 @@ DETECTORS = ("isolation_forest", "local_outlier_factor", "median_mad")
 RECOVERY_DETECTOR = "isolation_forest_recovery"
 
 
-def payment_recovery_signal(payment, order, prediction):
-    """Require a detector alert corroborated by failing Payment calls from Order."""
+def payment_recovery_blocker(payment, order, prediction):
+    """Explain the first unmet requirement for a Payment restart."""
     dependency = order.get("dependencies", {}).get("payment-service", {})
-    return (
-        payment["state"] == order["state"] == "ready"
-        and payment["requests"] >= 3
-        and dependency.get("calls", 0) >= 3
-        and bool(prediction and prediction["anomaly"])
-        and payment["server_error_ratio"] >= 0.5
-        and dependency["failure_ratio"] >= 0.5
-    )
+    if payment["state"] != "ready" or order["state"] != "ready":
+        return "fresh Payment and Order telemetry is required"
+    if payment["requests"] < 3 or dependency.get("calls", 0) < 3:
+        return "too few checkout requests to confirm a failure"
+    if payment["server_error_ratio"] < 0.5 or dependency["failure_ratio"] < 0.5:
+        return "Payment errors and failed checkout calls did not both reach 50%"
+    if not prediction or not prediction["anomaly"]:
+        return "Isolation Forest did not flag Payment"
+    return None
+
+
+def payment_recovery_signal(payment, order, prediction):
+    return payment_recovery_blocker(payment, order, prediction) is None
 
 
 def features(sample):

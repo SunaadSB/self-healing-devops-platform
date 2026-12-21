@@ -2,6 +2,7 @@
   const fixed = (number, digits = 1) => number == null ? "—" : number.toFixed(digits);
   const label = value => value?.replaceAll("_", " ") || "—";
   const yes = value => value == null ? "—" : value ? "Yes" : "No";
+  const seconds = value => value == null ? "—" : fixed(value) + " s";
   function rows(id, values) {
     const fragment = document.createDocumentFragment();
     for (const row of values) {
@@ -73,15 +74,18 @@
         : "";
       rows("detectors", Object.entries(report.detectors || {}).map(([name, score]) => [
         label(name), `${score.incidents_detected} / ${score.incidents_tested}`,
-        `${score.healthy_windows_flagged} / ${score.healthy_windows_scored}`
+        `${score.healthy_windows_flagged} / ${score.healthy_windows_scored}`,
+        fixed(score.false_alerts_per_hour), seconds(score.median_detection_seconds)
       ]));
       rows("recovery", (report.recovery || []).map(trial => [
         label(trial.scenario) + (trial.repetition ? " #" + trial.repetition : ""),
-        trial.detection_seconds != null ? fixed(trial.detection_seconds) + " s" : "—",
-        trial.restart_requested_at ? (trial.restart_seconds != null ? fixed(trial.restart_seconds) + " s" : "Requested") : "None",
-        trial.control_still_failed && !trial.action_authorized ? "Fault persisted" : trial.symptom_cleared ? "Recovered" : "Unverified",
+        seconds(trial.detection_seconds), seconds(trial.approval_wait_seconds),
+        trial.restart_completed === false ? "Failed" : trial.restart_requested_at
+          ? (trial.restart_seconds != null ? seconds(trial.restart_seconds) : "Requested") : "None",
+        trial.control_still_failed && !trial.action_authorized ? "Fault persisted" : trial.verified ? "Recovered"
+          : trial.restart_completed ? "Recovery failed" : "Unverified",
         yes(trial.records_preserved), yes(trial.interrupted_checkout_retried),
-        trial.verified ? fixed(trial.seconds_to_verified_recovery) + " s" : "Unverified"
+        seconds(trial.seconds_to_verified_recovery), seconds(trial.seconds_excluding_approval_wait)
       ]));
       rows("timeline", [...report.records].reverse().map(record => {
         const workload = record.workload, payment = record.services["payment-service"];

@@ -2,6 +2,10 @@
   const element = id => document.getElementById(id);
   const fault = element("demo-fault");
   const repair = element("demo-repair");
+  const spike = element("demo-spike");
+  const telemetry = element("demo-telemetry");
+  const persistent = element("demo-persistent");
+  const clear = element("demo-clear");
   const message = element("demo-message");
   let observed = "";
   let busy = false;
@@ -14,6 +18,8 @@
     starting: ["Starting", "Starting the User, Order, and Payment services.", "warn"],
     training: ["Learning baseline", "Collecting healthy checkout traffic and training the detectors.", "warn"],
     healthy: ["Healthy", "Checkout is processing requests. Trigger Payment failure when you are ready.", "good"],
+    control_queued: ["Check queued", "Waiting for the next workload window.", "warn"],
+    control_running: ["Checking policy", "Collecting evidence for the selected scenario.", "warn"],
     injecting: ["Injecting fault", "The next measurement window will capture the fault.", "warn"],
     fault: ["Checkout failing", "Waiting for Isolation Forest and checkout metrics to agree.", "bad"],
     repair_ready: ["Repair ready", "Isolation Forest flagged Payment and checkout failures confirmed it. Authorize a restart when ready.", "bad"],
@@ -21,6 +27,8 @@
     repairing: ["Restarting Payment", "Replacing the faulty Payment process.", "warn"],
     verifying: ["Verifying", "Checking checkout traffic, stored records, and retry of the interrupted order.", "warn"],
     recovered: ["Recovered", "Checkout passed verification. You can trigger another failure.", "good"],
+    repair_failed: ["Recovery failed", "Checkout is still failing after the attempted repair.", "bad"],
+    clearing_fault: ["Clearing demo fault", "Checking checkout after you removed the simulated fault.", "warn"],
     failed: ["Failed", "The demo could not finish the requested step.", "bad"]
   };
   const detector = score => score ? (score.anomaly ? "Alert" : "Normal") : "Waiting";
@@ -35,7 +43,33 @@
         " seconds after fault injection. Existing records survived and the interrupted order retried successfully."
       : description);
     fault.disabled = busy || !["healthy", "recovered"].includes(data.phase);
+    spike.disabled = telemetry.disabled = fault.disabled;
+    persistent.disabled = fault.disabled;
     repair.disabled = busy || data.phase !== "repair_ready";
+    clear.hidden = data.phase !== "repair_failed" && data.phase !== "clearing_fault";
+    clear.disabled = busy || data.phase !== "repair_failed";
+    const control = data.control;
+    const policy = element("demo-policy");
+    policy.hidden = control?.status !== "held";
+    if (!policy.hidden) {
+      const scenario = control.scenario === "spike" ? "Traffic spike" : "Missing Payment telemetry";
+      const alert = control.alert == null ? "Detector unavailable" : control.alert ? "Isolation Forest alert" : "No Isolation Forest alert";
+      policy.textContent = scenario + " · " + alert + " · No restart. " + control.reason + ".";
+    }
+    const milestones = data.milestones || [];
+    element("demo-timings").hidden = !milestones.length;
+    element("demo-milestones").replaceChildren(...milestones.map(item => {
+      const li = document.createElement("li");
+      li.textContent = item.event + " +" + item.elapsed_seconds.toFixed(1) + " s";
+      return li;
+    }));
+    const seconds = n => n == null ? "—" : n.toFixed(1) + " s";
+    element("demo-duration").textContent = verified
+      ? "Detection " + seconds(verified.detection_seconds) + " · Approval wait " + seconds(verified.approval_wait_seconds)
+        + " · Restart " + seconds(verified.restart_seconds) + " · Verification " + seconds(verified.verification_seconds)
+        + (verified.verified ? " · Recovery excluding approval wait " + seconds(verified.seconds_excluding_approval_wait) : "")
+        + (verified.restart_completed && !verified.verified ? " · Restart completed, recovery failed" : "")
+      : "";
     const entry = data.last_window;
     const scores = entry?.services?.["payment-service"]?.detectors || {};
     const rate = entry?.workload?.error_ratio;
@@ -54,7 +88,7 @@
     if (action && busy || !action && (updating || busy)) return;
     if (action) {
       busy = true;
-      fault.disabled = repair.disabled = true;
+      fault.disabled = repair.disabled = spike.disabled = telemetry.disabled = persistent.disabled = clear.disabled = true;
     }
     updating = true;
     try {
@@ -72,6 +106,10 @@
     }
   }
   fault.onclick = () => update("fault");
+  spike.onclick = () => update("spike");
+  telemetry.onclick = () => update("telemetry");
+  persistent.onclick = () => update("persistent");
+  clear.onclick = () => update("clear");
   repair.onclick = () => update("repair");
   update();
   setInterval(update, 1000);

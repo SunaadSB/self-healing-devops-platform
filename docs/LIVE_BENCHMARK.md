@@ -39,6 +39,21 @@ and zero generator drops. Adjust the budget with `--p95-budget-ms` and
 
 ## Recovery comparison
 
+To independently score the same Isolation Forest configuration used for live
+repair, including extra clean traffic at varied rates, run:
+
+```powershell
+python -m benchmark.run --output runs/isolation-forest-holdout --seconds 2 --training-windows 16 --healthy-holdout-windows 40 --repetitions 2
+```
+
+The `isolation_forest_recovery` row is the live configuration. The
+`isolation_forest` row remains the original raw-feature baseline. The
+benchmark reports incident recall, median detection delay for detected
+incidents, and false alerts per hour of scored healthy traffic. Consecutive
+flagged healthy windows count as one alert episode. Treat the hourly rate as
+an extrapolation when the observation period is short. Missing telemetry is
+tracked on its own because the detector cannot score an unavailable window.
+
 Each pair compares a control with an authorized restart, alternating their order
 between repetitions. The simulated fault targets one Payment process instance.
 The same fault marker remains present during verification in both trials. The
