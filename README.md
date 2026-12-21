@@ -23,6 +23,10 @@ approval wait, restart, and verification timings.
 Authorize one restart and watch checkout verification fail. The demo blocks a
 second restart. Use **Clear simulated fault** to resume healthy checkout
 traffic without a second restart. The failed attempt stays in the audit.
+The **Incident and recovery log** groups the fault cause, detection, approval,
+restart, checkout verification, and any manual clear on the same page.
+Entries are saved in each run's `audit.jsonl`. The dashboard also includes
+recent recorded attempts from previous local demo runs.
 
 The original service, telemetry, pipeline, advisory, and audit views use fresh lab
 data in this session. The **Benchmark timeline** updates directly below the

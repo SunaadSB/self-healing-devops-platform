@@ -20,6 +20,7 @@ from fastapi import APIRouter, HTTPException, Request
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from benchmark.detectors import RECOVERY_DETECTOR, payment_recovery_blocker
+from benchmark.incidents import FAULT_REASONS, explain_recovery, read_incident_log
 from benchmark.local import LocalServices
 from benchmark.run import Experiment, replace_report, save, stamp, summarize, train_detectors
 from recovery.decision_engine import generate_recommendations
@@ -50,6 +51,7 @@ class Demo:
         self.controls = []
         self.milestones = []
         self.persistent_fault = False
+        self.incident_id = None
 
     def status(self):
         current = self.windows[-1] if self.windows else None
@@ -67,6 +69,7 @@ class Demo:
         if action in {"fault", "persistent"} and self.phase in {"healthy", "recovered"}:
             self.phase = "injecting"
             self.persistent_fault = action == "persistent"
+            self.incident_id = uuid4().hex
             self.last_verified = None
             self.control = None
             self.milestones = []
@@ -75,7 +78,7 @@ class Demo:
             self.phase = "control_queued"
         elif action == "repair" and self.phase == "repair_ready":
             self.approved_at = time.monotonic()
-            self.mark("Restart approved", self.approved_at)
+            self.mark("Restart approved", self.approved_at, "The operator authorized one Payment restart.")
             self.phase = "repair_queued"
         elif action == "clear" and self.phase == "repair_failed":
             self.phase = "clearing_fault"
@@ -83,8 +86,16 @@ class Demo:
             raise HTTPException(409, "Wait for the current demo step to finish.")
         return self.status()
 
-    def mark(self, event, moment):
+    def mark(self, event, moment, detail=None, **fields):
         self.milestones.append({"event": event, "elapsed_seconds": moment - self.fault_started})
+        self.log_incident(event, detail, **fields)
+
+    def log_incident(self, event, detail, **fields):
+        write_audit(self.directory / "audit.jsonl", {
+            "incident_id": self.incident_id, "mode": "observe", "service": "payment-service",
+            "namespace": "local-demo", "timestamp": stamp(), "event": event, "detail": detail,
+            **fields,
+        })
 
     def record(self, entry):
         self.windows.append(entry)
@@ -150,8 +161,10 @@ class Demo:
                         self.fault_started = time.monotonic()
                         self.fault_started_at = stamp()
                         self.alert_at = None
-                        self.mark("Fault injected", self.fault_started)
                         lab.set_fault(self.marker)
+                        scenario = "persistent_outage" if self.persistent_fault else "stuck_with_recovery"
+                        reason = FAULT_REASONS[scenario]
+                        self.mark("Fault injected", self.fault_started, reason, fault_reason=reason, status="open")
                         self.phase = "fault"
                         self.interrupted_order = {
                             "user_id": "benchmark-user", "order_id": "demo-" + uuid4().hex,
@@ -160,6 +173,7 @@ class Demo:
                         self.checkout_url = lab.urls["order-service"] + "/orders"
                         failed = await client.post(self.checkout_url, json=self.interrupted_order)
                         self.interrupted_status = failed.status_code
+                        self.log_incident("Checkout probe", f"The checkout request returned HTTP {self.interrupted_status}.")
                     if self.phase == "repair_queued":
                         await self.repair(experiment, detectors)
                         continue
@@ -181,23 +195,28 @@ class Demo:
         except Exception as exc:
             self.error = f"{type(exc).__name__}: {exc}"
             self.phase = "failed"
+            if self.incident_id is not None:
+                with suppress(OSError):
+                    self.log_incident("Demo interrupted", self.error, status="interrupted", outcome_reason=self.error)
             save(self.directory / "report.json", self.report())
 
     def observe(self, entry):
         payment = entry["services"]["payment-service"]
         order = entry["services"]["order-service"]
         prediction = payment.get("detectors", {}).get(RECOVERY_DETECTOR)
-        corroborated = payment_recovery_blocker(payment, order, prediction) is None
+        blocker = payment_recovery_blocker(payment, order, prediction)
+        corroborated = blocker is None
         if prediction and prediction["anomaly"] and self.alert_at is None:
             now = time.monotonic()
             self.alert_at = now - self.fault_started
-            self.mark("Isolation Forest alert", now)
+            self.mark("Isolation Forest alert", now, "The detector flagged the Payment telemetry window.")
         self.confirmations = min(3, self.confirmations + 1) if corroborated else 0
         if self.confirmations == 3 and self.phase == "fault":
             self.ready_at = time.monotonic()
-            self.mark("Repair ready", self.ready_at)
+            self.mark("Repair ready", self.ready_at, "Three consecutive windows confirmed Payment and checkout failures.")
             self.phase = "repair_ready"
         elif not corroborated and self.phase in {"repair_ready", "repair_queued"}:
+            self.log_incident("Restart held", f"The recovery policy withdrew clearance because {blocker}.")
             self.phase = "fault"
 
     async def run_control(self, experiment, detectors):
@@ -221,14 +240,18 @@ class Demo:
 
     async def clear_fault(self, experiment, detectors):
         experiment.lab.set_fault(None)
+        self.log_incident("Simulated fault cleared", "The operator removed the fault marker. No additional restart was requested.")
         entry = await experiment.collect(5, "manual_reset", "live_checkout", len(self.attempts),
             detectors=detectors, preserve_fault=True)
         if entry["workload"]["error_ratio"] == 0 and entry["workload"]["successes"] >= 3:
             self.phase = "healthy"
             self.error = None
+            self.log_incident("Checkout verified after manual clear", "The next checkout window completed with 0% errors.",
+                status="manually_cleared")
         else:
             self.phase = "repair_failed"
             self.error = "The demo fault was cleared, but checkout is still failing."
+            self.log_incident("Manual clear did not restore checkout", self.error, status="verification_failed")
         self.record(entry)
 
     async def repair(self, experiment, detectors):
@@ -237,6 +260,7 @@ class Demo:
         started = stamp()
         audit = {
             "attempt_id": uuid4().hex, "timestamp": started, "started_at": started,
+            "incident_id": self.incident_id,
             "service": "payment-service", "namespace": "local-demo", "mode": "execute",
             "action": "restart_demo_process", "status": "in_progress",
         }
@@ -253,13 +277,15 @@ class Demo:
         }
         try:
             restart_started = time.monotonic()
-            self.mark("Restart started", restart_started)
+            self.mark("Restart started", restart_started, "Stopping the original demo Payment process and starting its replacement.")
             await lab.restart_payment()
             restart_finished = time.monotonic()
-            self.mark("Restart completed", restart_finished)
-            result.update(restart_completed=True, restart_seconds=restart_finished - restart_started,
-                process_replaced=lab.payment_instance() != self.instance,
-                fault_marker_preserved=lab.fault_path.read_text(encoding="ascii") == self.marker)
+            result.update(restart_completed=True, restart_seconds=restart_finished - restart_started)
+            result["process_replaced"] = lab.payment_instance() != self.instance
+            result["fault_marker_preserved"] = lab.fault_path.read_text(encoding="ascii") == self.marker
+            self.mark("Restart completed", restart_finished,
+                "A replacement Payment process was confirmed." if result["process_replaced"]
+                else "The replacement Payment process could not be confirmed.")
             self.phase = "verifying"
             checks = []
             for _ in range(2):
@@ -272,17 +298,23 @@ class Demo:
                 and entry["services"]["payment-service"].get("server_error_ratio") == 0
                 for entry in checks
             )
-            preserved = cleared and await experiment.check_records()
-            retry = cleared and self.interrupted_status == 503 and (
-                await experiment.client.post(self.checkout_url, json=self.interrupted_order)
-            ).status_code == 201
+            result["checkout_error_ratios"] = [entry["workload"]["error_ratio"] for entry in checks]
+            preserved = await experiment.check_records() if cleared else None
+            retry = None
+            if cleared and self.interrupted_status == 503:
+                retry = (await experiment.client.post(self.checkout_url, json=self.interrupted_order)).status_code == 201
             result.update(symptom_cleared=cleared, records_preserved=preserved, interrupted_checkout_retried=retry)
             result["verified"] = all((cleared, preserved, retry, result["process_replaced"], result["fault_marker_preserved"]))
             result["verification_seconds"] = time.monotonic() - restart_finished
         except (OSError, RuntimeError, httpx.HTTPError) as exc:
             result["error"] = str(exc)
         completed = time.monotonic()
-        self.mark("Checkout verified" if result["verified"] else "Recovery failed", completed)
+        reason = explain_recovery(result)
+        outcome = "recovered" if result["verified"] else "verification_failed"
+        result["outcome_reason"] = reason
+        self.mark("Checkout verified" if result["verified"] else "Recovery failed", completed,
+            reason if result["verified"] else reason + " No second restart was scheduled.",
+            status=outcome, outcome_reason=reason)
         if result["verified"]:
             result["seconds_to_verified_recovery"] = completed - self.fault_started
             result["seconds_excluding_approval_wait"] = (
@@ -290,12 +322,11 @@ class Demo:
             )
         result["milestones"] = list(self.milestones)
         self.phase = "recovered" if result["verified"] else "repair_failed"
-        self.error = None if result["verified"] else result.get("error", "Checkout verification failed. No automatic retry was scheduled.")
+        self.error = None if result["verified"] else reason + " No second restart was scheduled."
         self.last_verified = result
         self.attempts.append(result)
         write_audit(path, {
-            **audit, "timestamp": stamp(), "status": "recovered" if result["verified"] else "verification_failed",
-            "reason": "checkout_and_records_verified" if result["verified"] else self.error,
+            **audit, "timestamp": stamp(), "status": outcome, "reason": reason,
             "verification": result,
         })
         self.publish(self.windows[-1])
@@ -347,6 +378,11 @@ class Demo:
 @router.get("")
 async def status(request: Request):
     return request.app.state.demo.status()
+
+
+@router.get("/incidents")
+def incidents(request: Request):
+    return read_incident_log(request.app.state.demo.directory)
 
 
 @router.post("/{action}")

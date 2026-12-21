@@ -10,6 +10,13 @@
   #live-demo dd{font-size:16px;font-weight:700;margin:4px 0 0}
   #demo-milestones{display:flex;gap:8px 20px;flex-wrap:wrap;padding-left:20px}
   #demo-timings{margin:12px 0 0}
+  #demo-incidents {margin-top:20px}
+  #incident-log {max-height:330px;overflow:auto}
+  #incident-log details {border-bottom:1px solid var(--line);padding:8px 0}
+  #incident-log summary {cursor:pointer;font-weight:700}
+  #incident-log ol {padding-left:24px}
+  #incident-log li {margin-bottom:8px;overflow-wrap:anywhere}
+  #incident-log time {color:var(--muted);font-variant-numeric:tabular-nums}
   #error-metric-card {display:block !important}
 </style>
 <section class="card" id="live-demo" aria-labelledby="demo-heading">
@@ -36,6 +43,11 @@
     <p id="demo-duration" class="muted"></p>
   </div>
   <p class="muted" style="margin-bottom:0">Live metrics are scraped from the services’ Prometheus endpoints. Recovery can restart only the Payment process created for this demo.</p>
+</section>
+<section class="card" id="demo-incidents" aria-labelledby="incidents-heading">
+  <h2 id="incidents-heading">Incident and recovery log</h2>
+  <p class="muted">Fault causes, actions taken, and checkout verification. Includes recent local demo runs.</p>
+  <div id="incident-log"><p class="muted">Loading incident history…</p></div>
 </section>
 <!-- benchmark-panel -->
 <script src="/static/demo.js" defer></script>

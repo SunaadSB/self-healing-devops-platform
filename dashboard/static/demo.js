@@ -10,6 +10,7 @@
   let observed = "";
   let busy = false;
   let updating = false;
+  let lastIncidentLog = "";
 
   element("pipeline-safety").textContent =
     "This session uses disposable local services. The advisory pipeline cannot restart a cluster.";
@@ -105,6 +106,62 @@
       updating = busy = false;
     }
   }
+
+  const incidentLabels = {
+    open: "In progress", recovered: "Recovery verified", verification_failed: "Recovery failed",
+    manually_cleared: "Cleared manually", interrupted: "Demo interrupted"
+  };
+  const localDate = value => value ? new Date(value).toLocaleString() : "";
+
+  async function refreshIncidents() {
+    const container = element("incident-log");
+    try {
+      const response = await fetch("/api/demo/incidents", {cache: "no-store"});
+      if (!response.ok) throw new Error("Incident log unavailable");
+      const incidents = await response.json();
+      const snapshot = JSON.stringify(incidents);
+      if (snapshot === lastIncidentLog) return;
+      const open = new Set([...container.querySelectorAll("details[open]")].map(item => item.dataset.incident));
+      const firstBefore = container.querySelector("details")?.dataset.incident;
+      const entries = incidents.map((incident, index) => {
+        const details = document.createElement("details");
+        details.dataset.incident = incident.id;
+        details.open = open.has(incident.id) || (index === 0 && firstBefore !== incident.id);
+        const heading = document.createElement("summary");
+        heading.textContent = (incidentLabels[incident.status] || incident.status) + " · " + localDate(incident.started_at);
+        details.append(heading);
+        for (const [label, value] of [["Fault cause", incident.fault_reason], ["Recovery outcome", incident.outcome_reason]]) {
+          if (!value) continue;
+          const paragraph = document.createElement("p");
+          const emphasis = document.createElement("strong");
+          emphasis.textContent = label + " — ";
+          paragraph.append(emphasis, value);
+          details.append(paragraph);
+        }
+        const steps = document.createElement("ol");
+        for (const step of incident.events) {
+          const item = document.createElement("li");
+          const time = document.createElement("time");
+          if (step.timestamp) time.dateTime = step.timestamp;
+          time.textContent = localDate(step.timestamp);
+          item.append(time, " · " + step.event + (step.detail ? " — " + step.detail : ""));
+          steps.append(item);
+        }
+        details.append(steps);
+        return details;
+      });
+      if (!entries.length) {
+        const empty = document.createElement("p");
+        empty.className = "muted";
+        empty.textContent = "No incidents recorded yet.";
+        entries.push(empty);
+      }
+      container.replaceChildren(...entries);
+      lastIncidentLog = snapshot;
+    } catch {
+      if (!lastIncidentLog) container.textContent = "The incident log is temporarily unavailable.";
+    }
+  }
   fault.onclick = () => update("fault");
   spike.onclick = () => update("spike");
   telemetry.onclick = () => update("telemetry");
@@ -112,5 +169,7 @@
   clear.onclick = () => update("clear");
   repair.onclick = () => update("repair");
   update();
+  refreshIncidents();
   setInterval(update, 1000);
+  setInterval(refreshIncidents, 3000);
 })();

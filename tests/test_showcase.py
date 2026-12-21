@@ -6,9 +6,11 @@ from fastapi.testclient import TestClient
 
 from benchmark.demo import Demo
 from benchmark.detectors import RECOVERY_DETECTOR, payment_recovery_blocker
+from benchmark.incidents import explain_recovery, read_incident_log
 from benchmark.run import save
 from benchmark.telemetry import histogram_p95
 from dashboard import dashboard_app
+from recovery.recovery_controller import write_audit
 
 
 def test_showcase_benchmark_is_embedded_below_the_controls(monkeypatch):
@@ -17,6 +19,7 @@ def test_showcase_benchmark_is_embedded_below_the_controls(monkeypatch):
     page = client.get("/")
     assert page.status_code == 200
     assert page.text.index('id="demo-controls"') < page.text.index('id="benchmark-timeline"')
+    assert page.text.index('id="demo-incidents"') < page.text.index('id="benchmark-timeline"')
     assert page.text.count('id="benchmark-timeline"') == 1
     assert '<script src="/static/benchmark.js" defer>' in page.text
     assert 'href="/benchmark"' not in page.text
@@ -78,6 +81,45 @@ def test_failed_repair_cannot_be_retried_without_clearing_fault(tmp_path):
     with pytest.raises(HTTPException, match="Wait for the current demo step"):
         demo.queue("repair")
     assert demo.queue("clear")["phase"] == "clearing_fault"
+
+
+def test_recovery_reason_distinguishes_persistent_outage_from_unavailable_checks():
+    persistent = explain_recovery({
+        "scenario": "persistent_outage", "process_replaced": True,
+        "fault_marker_preserved": True, "checkout_error_ratios": [0.87, 0.93],
+    })
+    assert "remained active" in persistent and "87%, 93%" in persistent
+    assert "fresh Payment telemetry" in explain_recovery({
+        "process_replaced": True, "checkout_error_ratios": [0, None],
+    })
+    assert "Payment restart" in explain_recovery({"error": "process did not become ready"})
+
+
+def test_incident_log_groups_actions_and_preserves_failed_outcome_after_manual_clear(tmp_path):
+    earlier = tmp_path / "showcase-20261221"
+    current = tmp_path / "showcase-20261222"
+    write_audit(earlier / "audit.jsonl", {
+        "attempt_id": "old", "mode": "execute", "status": "verification_failed",
+        "timestamp": "2026-12-21T10:00:00+00:00",
+        "verification": {"scenario": "persistent_outage", "process_replaced": True, "fault_marker_preserved": True},
+    })
+    events = [
+        ("Fault injected", {"fault_reason": "Persistent demo outage", "status": "open"}),
+        ("Restart completed", {}),
+        ("Recovery failed", {"status": "verification_failed", "outcome_reason": "Outage remained active"}),
+        ("Checkout verified after manual clear", {"status": "manually_cleared"}),
+    ]
+    for event, fields in events:
+        write_audit(current / "audit.jsonl", {
+            "incident_id": "new", "mode": "observe", "event": event,
+            "timestamp": "2026-12-22T10:00:00+00:00", **fields,
+        })
+    latest, previous = read_incident_log(current)
+    assert latest["status"] == "manually_cleared"
+    assert latest["outcome_reason"] == "Outage remained active"
+    assert [e["event"] for e in latest["events"]] == [e[0] for e in events]
+    assert previous["status"] == "verification_failed"
+    assert "remained active" in previous["outcome_reason"]
 
 
 def test_report_survives_a_temporary_reader_lock(tmp_path, monkeypatch):
