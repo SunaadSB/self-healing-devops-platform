@@ -40,7 +40,9 @@ Docker is optional for the laptop showcase. Close the launcher or press
 `Ctrl+C` to stop the disposable services. Run evidence stays in `runs/`.
 
 You can also launch the demo with `python -m benchmark.demo`. If port 8088 is
-busy, pass `--port 8089`. Use `--no-browser` for unattended verification.
+busy and the demo is already running, open its dashboard in your browser.
+For a separate run, pass `--port 0` to select a free port automatically.
+Use `--no-browser` for unattended verification.
 
 ## Run the paired recovery benchmark
 

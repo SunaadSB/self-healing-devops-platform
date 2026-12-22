@@ -1,3 +1,4 @@
+import socket
 from pathlib import Path
 
 import pytest
@@ -5,12 +6,27 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from benchmark.demo import Demo
+from benchmark.demo import main as launch_demo
 from benchmark.detectors import RECOVERY_DETECTOR, payment_recovery_blocker
 from benchmark.incidents import explain_recovery, read_incident_log
 from benchmark.run import save
 from benchmark.telemetry import histogram_p95
 from dashboard import dashboard_app
 from recovery.recovery_controller import write_audit
+
+
+def test_launcher_explains_occupied_port(monkeypatch, capsys):
+    with socket.socket() as occupied:
+        occupied.bind(("127.0.0.1", 0))
+        occupied.listen()
+        port = occupied.getsockname()[1]
+        monkeypatch.setattr("sys.argv", ["benchmark.demo", "--port", str(port)])
+        with pytest.raises(SystemExit) as exit_info:
+            launch_demo()
+    assert exit_info.value.code == 1
+    message = capsys.readouterr().err
+    assert f"Cannot start the demo on port {port}" in message
+    assert "--port 0" in message
 
 
 def test_showcase_benchmark_is_embedded_below_the_controls(monkeypatch):

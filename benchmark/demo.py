@@ -5,6 +5,7 @@ import asyncio
 import csv
 import json
 import os
+import socket
 import sys
 import time
 import webbrowser
@@ -431,20 +432,36 @@ def main():
     parser.add_argument("--port", type=int, default=8088)
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
+    if not 0 <= args.port <= 65535:
+        parser.error("--port must be between 0 and 65535.")
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        if sys.platform == "win32":
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        try:
+            listener.bind(("127.0.0.1", args.port))
+        except OSError as exc:
+            parser.exit(1, f"Cannot start the demo on port {args.port}: {exc.strerror}\n"
+                        f"If the demo is already running, open http://127.0.0.1:{args.port}/. "
+                        "For a separate run, use --port 0 to select a free port automatically.\n")
+        serve_demo(listener, args.no_browser)
+
+
+def serve_demo(listener, no_browser):
+    port = listener.getsockname()[1]
     root = Path(__file__).resolve().parents[1]
     directory = root / "runs" / ("showcase-" + datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid4().hex[:6])
     directory.mkdir(parents=True)
     os.environ.setdefault("LOKY_MAX_CPU_COUNT", "2")
     app = create_app(directory)
-    url = f"http://127.0.0.1:{args.port}/"
+    url = f"http://127.0.0.1:{port}/"
     print(f"Dashboard: {url}\nDemo evidence: {directory}", flush=True)
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=args.port))
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port))
 
     async def serve():
-        task = asyncio.create_task(server.serve())
+        task = asyncio.create_task(server.serve(sockets=[listener]))
         while not server.started and not task.done():
             await asyncio.sleep(0.1)
-        if server.started and not args.no_browser:
+        if server.started and not no_browser:
             await asyncio.to_thread(webbrowser.open, url)
         await task
 
