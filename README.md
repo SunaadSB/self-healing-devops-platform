@@ -4,6 +4,61 @@ An AI-assisted DevOps monitoring and recovery prototype that combines microservi
 
 The platform demonstrates an end-to-end workflow: collect service telemetry, prepare and validate metric data, detect unusual behavior, generate recommendations, and present operational context for human review.
 
+## Present the interactive demo
+
+On Windows, open `Start-Live-Demo.cmd`. It starts the original dashboard and
+three isolated services and opens the dashboard in your default browser.
+Wait for **Healthy**, click **Trigger Payment failure**, and watch checkout
+errors and the Isolation Forest alert. Once **Repair ready** appears, the checkout remains
+broken until you click **Authorize and repair**. The dashboard shows checkout
+recovery, record preservation, an idempotency check, and the successful retry
+of the order interrupted by the fault.
+
+**Test traffic spike** and **Test missing telemetry** show why the repair
+policy holds off. The dashboard shows whether Isolation Forest alerted or
+telemetry was unavailable. During a repair the same page shows detection,
+approval wait, restart, and verification timings.
+
+**Trigger persistent failure** keeps the demo fault active across a restart.
+Authorize one restart and watch checkout verification fail. The demo blocks a
+second restart. Use **Clear simulated fault** to resume healthy checkout
+traffic without a second restart. The failed attempt stays in the audit.
+The **Incident and recovery log** groups the fault cause, detection, approval,
+restart, checkout verification, and any manual clear on the same page.
+Entries are saved in each run's `audit.jsonl`. The dashboard also includes
+recent recorded attempts from previous local demo runs.
+Checkout health, the latest monitoring cycle, and the last restart outcome are
+shown separately. Raw controller audit details can be expanded when needed.
+The backend still writes the audit trail before executing a restart.
+
+The original service, telemetry, pipeline, advisory, and audit views use fresh lab
+data in this session. The **Benchmark timeline** updates directly below the
+demo controls on the same page.
+The lab reads the services’ Prometheus-format endpoints directly. The standard
+deployment still uses Prometheus and the guarded Kubernetes controller.
+Docker is optional for the laptop showcase. Close the launcher or press
+`Ctrl+C` to stop the disposable services. Run evidence stays in `runs/`.
+
+You can also launch the demo with `python -m benchmark.demo`. If port 8088 is
+busy, pass `--port 8089`. Use `--no-browser` for unattended verification.
+
+## Run the paired recovery benchmark
+
+From a clean checkout with Python 3.14:
+
+```powershell
+python -m pip install -r benchmark/requirements.txt
+python -m benchmark.run --output runs/recovery --seconds 3 --training-windows 12 --repetitions 3 --recovery
+```
+
+The runner starts disposable services and writes `runs/recovery/report.json`.
+It compares an untreated checkout fault with a guarded restart driven by a
+Isolation Forest alert corroborated by fresh Payment and Order telemetry. The
+median/MAD and Local Outlier Factor results remain comparison baselines.
+Use a fresh output directory for each run. Docker is optional for the local
+demonstration. The GitHub workflow also validates Docker and a disposable Kind
+cluster. See the [benchmark documentation](docs/LIVE_BENCHMARK.md).
+
 > [!IMPORTANT]
 > **Safety boundary:** anomaly predictions and recovery recommendations are decision-support signals, not confirmed incidents. The dashboard is read-only, and a recommendation must not be treated as proof that a recovery action was executed or succeeded. Live remediation must remain separately authorized, tested, and protected by health verification and rollback controls.
 

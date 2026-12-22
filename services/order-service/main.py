@@ -1,5 +1,6 @@
 ﻿import os
 import re
+import ssl
 import time
 from threading import Lock
 
@@ -22,6 +23,8 @@ PAYMENT_SERVICE_URL = os.getenv(
     "PAYMENT_SERVICE_URL", "http://payment-service:8000"
 ).rstrip("/")
 DOWNSTREAM_TIMEOUT = float(os.getenv("DOWNSTREAM_TIMEOUT_SECONDS", "2.0"))
+DIRECT_HTTP = os.getenv("SELF_HEALING_DIRECT_HTTP") == "1"
+DIRECT_TLS_CONTEXT = ssl.create_default_context() if DIRECT_HTTP else None
 
 if not 0.1 <= DOWNSTREAM_TIMEOUT <= 30:
     raise ValueError("DOWNSTREAM_TIMEOUT_SECONDS must be between 0.1 and 30")
@@ -73,8 +76,19 @@ ORDER_OUTCOMES = Counter(
 )
 
 app = FastAPI(title="Order Service", version="0.1.0")
-orders: dict[str, dict] = {}
+orders = {}
+if os.getenv("SELF_HEALING_STORAGE_PATH"):
+    from services.storage import SQLiteRecords
+
+    orders = SQLiteRecords(os.environ["SELF_HEALING_STORAGE_PATH"], ephemeral_processing=True)
 orders_lock = Lock()
+if os.getenv("SELF_HEALING_TRACE_PATH"):
+    from services.tracing import downstream_headers, install_tracing
+
+    install_tracing(app, SERVICE_NAME, os.environ["SELF_HEALING_TRACE_PATH"])
+else:
+    def downstream_headers():
+        return {}
 
 
 class OrderCreate(BaseModel):
@@ -92,6 +106,8 @@ async def get_http_client() -> httpx.AsyncClient:
     return httpx.AsyncClient(
         timeout=httpx.Timeout(DOWNSTREAM_TIMEOUT),
         follow_redirects=False,
+        trust_env=not DIRECT_HTTP,
+        verify=DIRECT_TLS_CONTEXT if DIRECT_HTTP else True,
     )
 
 
@@ -178,10 +194,14 @@ async def create_order(
     try:
         # Open the HTTP client once for both downstream requests.
         async with client:
+            trace_headers = downstream_headers()
             user_response = await observe_downstream(
                 "user-service",
                 "get_user",
-                client.get(f"{USER_SERVICE_URL}/users/{payload.user_id}"),
+                client.get(
+                    f"{USER_SERVICE_URL}/users/{payload.user_id}",
+                    **({"headers": trace_headers} if trace_headers else {}),
+                ),
             )
 
             if user_response.status_code == 404:
@@ -211,7 +231,7 @@ async def create_order(
                         "amount": payload.amount,
                         "currency": payload.currency,
                     },
-                    headers={"Idempotency-Key": payload.order_id},
+                    headers={"Idempotency-Key": payload.order_id, **trace_headers},
                 ),
             )
 

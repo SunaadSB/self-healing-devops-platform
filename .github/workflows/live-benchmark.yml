@@ -1,0 +1,126 @@
+name: Live benchmark smoke
+
+on:
+  push:
+    paths:
+      - 'benchmark/**'
+      - 'services/**'
+      - 'tests/**'
+      - 'pipeline/**'
+      - 'recovery/**'
+      - '.github/workflows/live-benchmark.yml'
+  pull_request:
+    paths:
+      - 'benchmark/**'
+      - 'services/**'
+      - 'tests/**'
+      - 'pipeline/**'
+      - 'recovery/**'
+      - '.github/workflows/live-benchmark.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - run: python -m pip install -r benchmark/requirements.txt pytest
+      - run: python -m pytest -q
+      - run: python -m benchmark.run --output runs/live --seconds 2 --training-windows 16 --repetitions 3
+      - run: python -m benchmark.run --output runs/capacity --seconds 15 --capacity 5 15 35 70
+      - run: python -m benchmark.run --output runs/recovery --seconds 3 --training-windows 12 --repetitions 3 --recovery
+      - name: Profile Linux system calls
+        run: |
+          command -v strace || (sudo apt-get update && sudo apt-get install -y strace)
+          for rate in 0 15 70; do
+            python -m benchmark.run --output "runs/syscalls-${rate}" --seconds 5 --capacity "$rate" --strace
+          done
+      - run: python -m benchmark.run --output runs/traces --seconds 2 --capacity 5 --request-traces
+      - name: Check end-to-end evidence
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          live = json.loads(Path("runs/live/report.json").read_text())
+          recovery = json.loads(Path("runs/recovery/report.json").read_text())
+          capacity = json.loads(Path("runs/capacity/report.json").read_text())
+          assert live["status"] == recovery["status"] == "completed"
+          assert all(result["incidents_tested"] == 9 for result in live["detectors"].values())
+          assert all(
+              record["services"]["payment-service"]["state"] == "unavailable"
+              for record in live["records"] if record["fault"] == "missing_telemetry"
+          )
+          assert recovery["recovery_summary"]["verified_recoveries"] == 3
+          assert recovery["recovery_summary"]["controls_persistently_failed"] == 3
+          assert all(trial["fault_marker_preserved"] for trial in recovery["recovery"])
+          assert all(
+              trial["interrupted_checkout_retried"]
+              for trial in recovery["recovery"] if trial["action_authorized"]
+          )
+          print("Detectors:", json.dumps({
+              name: {key: value for key, value in result.items() if key != "incidents"}
+              for name, result in live["detectors"].items()
+          }))
+          print("Capacity:", json.dumps([record["workload"] for record in capacity["records"]]))
+          print("Capacity budget:", json.dumps(capacity["capacity"]))
+          print("Recovery:", json.dumps(recovery["recovery"]))
+          trace_ids = []
+          for service in ("user-service", "order-service", "payment-service"):
+              spans = Path(f"runs/traces/{service}.spans.jsonl").read_text().splitlines()
+              trace_ids.append({json.loads(span)["request_id"] for span in spans})
+          assert set.intersection(*trace_ids)
+          print("Correlated checkout traces:", len(set.intersection(*trace_ids)))
+          for rate in (0, 15, 70):
+              result = json.loads(Path(f"runs/syscalls-{rate}/report.json").read_text())
+              counts = result["system_calls"]
+              assert len(counts) == 3 and all(report and report["total"] > 0 for report in counts.values())
+              print(f"Syscalls at {rate} RPS:", {service: report["total"] for service, report in counts.items()})
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: live-benchmark-evidence
+          path: |
+            runs/**/report.json
+            runs/**/*.log
+            runs/**/*.syscalls.txt
+            runs/**/*.spans.jsonl
+  kubernetes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - run: python -m pip install -r benchmark/requirements.txt
+      - uses: helm/kind-action@v1.12.0
+        with:
+          cluster_name: self-healing-benchmark
+      - run: docker build -f benchmark/Dockerfile -t self-healing-benchmark:ci .
+      - name: Run the Docker benchmark image
+        run: |
+          mkdir -p runs
+          docker run --rm --mount "type=bind,source=$PWD/runs,target=/runs" self-healing-benchmark:ci --output /runs/docker --seconds 3 --training-windows 8 --repetitions 1 --recovery
+          test -s runs/docker/report.json
+      - run: kind load docker-image self-healing-benchmark:ci --name self-healing-benchmark
+      - run: python -m benchmark.kube_smoke runs/kubernetes/recovery.json
+      - name: Inspect dedicated test cluster
+        if: failure()
+        run: |
+          kubectl --context kind-self-healing-benchmark -n ai-self-healing get deployment,pod,pvc,events
+          kubectl --context kind-self-healing-benchmark -n ai-self-healing logs deployment/payment-service --tail=80 || true
+          kubectl --context kind-self-healing-benchmark -n ai-self-healing logs deployment/order-service --tail=80 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kubernetes-recovery-evidence
+          path: |
+            runs/kubernetes/
+            runs/docker/report.json

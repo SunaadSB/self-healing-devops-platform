@@ -144,6 +144,7 @@ def recover(
     audit_path=DEFAULT_AUDIT_LOG,
     kubectl="kubectl",
     runner=subprocess.run,
+    application_health=None,
 ):
     """Perform a dry-run or an explicitly authorized recovery."""
     started_at = utc_now()
@@ -155,6 +156,9 @@ def recover(
         "action": "rollout_restart",
         "mode": "execute" if execute else "dry-run",
         "status": "rejected",
+        "restart_attempted": False,
+        "restart_accepted": False,
+        "recovery_verified": False,
     }
 
     if service not in ALLOWED_SERVICES:
@@ -169,7 +173,14 @@ def recover(
             reason="no_cluster_changes_made",
         )
 
+    elif application_health is not None and (
+        preflight := application_health.sample()
+    )["state"] != "degraded":
+        record.update(reason="current_application_fault_not_confirmed", preflight=preflight)
+
     else:
+        if application_health is not None:
+            record["preflight"] = preflight
         # Each authorized live operation has one stable correlation ID.
         record["attempt_id"] = str(uuid.uuid4())
 
@@ -191,6 +202,7 @@ def recover(
             return record
 
         try:
+            record["restart_attempted"] = True
             restart = runner(
                 [
                     kubectl,
@@ -214,6 +226,7 @@ def recover(
                 )
 
             else:
+                record["restart_accepted"] = True
                 verify = runner(
                     [
                         kubectl,
@@ -244,7 +257,17 @@ def recover(
                         runner=runner,
                     )
 
-                    if ready:
+                    if ready and application_health is not None:
+                        samples = [application_health.sample() for _ in range(2)]
+                        healthy = all(sample["state"] == "healthy" for sample in samples)
+                        record.update(
+                            status="recovered" if healthy else "verification_failed",
+                            reason="application_health_verified" if healthy else "application_health_not_verified",
+                            verification=detail,
+                            application_windows=samples,
+                            recovery_verified=healthy,
+                        )
+                    elif ready:
                         record.update(
                             status="recovered",
                             reason="rollout_and_deployment_verified",
@@ -314,6 +337,7 @@ def main():
         action="store_true",
         help="Confirm operator authorization for this action.",
     )
+    parser.add_argument("--application-metrics-url")
 
     args = parser.parse_args()
 
@@ -329,11 +353,15 @@ def main():
         and os.environ.get("RECOVERY_AUTH_TOKEN", "").strip() != ""
     )
 
-    result = recover(
-        args.service,
-        execute=args.execute,
-        authorized=authorized,
-    )
+    options = {}
+    if args.application_metrics_url:
+        from recovery.application_health import ApplicationHealth
+
+        try:
+            options["application_health"] = ApplicationHealth(args.application_metrics_url)
+        except ValueError as exc:
+            parser.error(str(exc))
+    result = recover(args.service, execute=args.execute, authorized=authorized, **options)
 
     print(json.dumps(result, indent=2))
 

@@ -1,0 +1,53 @@
+<style>
+  #live-demo{margin-top:22px;padding:clamp(16px,3vw,26px);border-color:#36526d}
+  #live-demo h2{font-size:clamp(18px,3vw,26px);margin:0 0 8px}
+  #demo-controls{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:16px 0}
+  #demo-fault:not(:disabled){border-color:#a05056;color:#ffd7d9}
+  #demo-repair:not(:disabled){background:#164136;border-color:#38d996;color:#d2ffeb}
+  #live-demo dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:10px;margin:12px 0 0}
+  #live-demo dl div{border-top:1px solid var(--line);padding-top:10px}
+  #live-demo dt{color:var(--muted);font-size:12px}
+  #live-demo dd{font-size:16px;font-weight:700;margin:4px 0 0}
+  #demo-milestones{display:flex;gap:8px 20px;flex-wrap:wrap;padding-left:20px}
+  #demo-timings{margin:12px 0 0}
+  #demo-incidents {margin-top:20px}
+  #incident-log {max-height:330px;overflow:auto}
+  #incident-log details {border-bottom:1px solid var(--line);padding:8px 0}
+  #incident-log summary {cursor:pointer;font-weight:700}
+  #incident-log ol {padding-left:24px}
+  #incident-log li {margin-bottom:8px;overflow-wrap:anywhere}
+  #incident-log time {color:var(--muted);font-variant-numeric:tabular-nums}
+  #error-metric-card {display:block !important}
+</style>
+<section class="card" id="live-demo" aria-labelledby="demo-heading">
+  <div class="cardtop"><h2 id="demo-heading">Live checkout demo</h2><span class="pill" id="demo-phase">Starting</span></div>
+  <p id="demo-message" role="status">Starting the User, Order, and Payment services.</p>
+  <div id="demo-controls">
+    <button type="button" id="demo-spike" disabled>Test traffic spike</button>
+    <button type="button" id="demo-telemetry" disabled>Test missing telemetry</button>
+    <button type="button" id="demo-fault" disabled>Trigger Payment failure</button>
+    <button type="button" id="demo-persistent" disabled>Trigger persistent failure</button>
+    <button type="button" id="demo-repair" disabled>Authorize and repair</button>
+    <button type="button" id="demo-clear" disabled hidden>Clear simulated fault</button>
+  </div>
+  <dl>
+    <div><dt>Checkout errors</dt><dd id="demo-errors">Waiting</dd></div>
+    <div><dt>Median/MAD</dt><dd id="demo-baseline">Waiting</dd></div>
+    <div><dt>Isolation Forest (repair detector)</dt><dd id="demo-forest">Waiting</dd></div>
+    <div><dt>Local Outlier Factor</dt><dd id="demo-lof">Waiting</dd></div>
+  </dl>
+  <p id="demo-policy" class="muted" role="status" hidden></p>
+  <div id="demo-timings" hidden>
+    <h3>Recovery milestones</h3>
+    <ol id="demo-milestones" aria-label="Time since fault injection"></ol>
+    <p id="demo-duration" class="muted"></p>
+  </div>
+  <p class="muted" style="margin-bottom:0">Live metrics are scraped from the services’ Prometheus endpoints. Recovery can restart only the Payment process created for this demo.</p>
+</section>
+<section class="card" id="demo-incidents" aria-labelledby="incidents-heading">
+  <h2 id="incidents-heading">Incident and recovery log</h2>
+  <p class="muted">Fault causes, actions taken, and checkout verification. Includes recent local demo runs.</p>
+  <div id="incident-log"><p class="muted">Loading incident history…</p></div>
+</section>
+<!-- benchmark-panel -->
+<script src="/static/demo.js" defer></script>

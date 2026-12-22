@@ -1,8 +1,11 @@
+import asyncio
 import math
 import os
 import re
 import threading
+from pathlib import Path
 from typing import Literal
+from uuid import uuid4
 
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field, ConfigDict
@@ -13,7 +16,7 @@ from prometheus_client import (
     generate_latest,
     CONTENT_TYPE_LATEST,
 )
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 
 SERVICE_NAME = "payment-service"
 PAYMENT_DECISION = os.getenv("PAYMENT_DECISION", "approve").strip().lower()
@@ -55,8 +58,44 @@ payment_outcomes_total = Counter(
 )
 
 payments = {}
+if os.getenv("SELF_HEALING_STORAGE_PATH"):
+    from services.storage import SQLiteRecords
+
+    payments = SQLiteRecords(os.environ["SELF_HEALING_STORAGE_PATH"])
 payments_lock = threading.Lock()
 ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+if os.getenv("SELF_HEALING_TRACE_PATH"):
+    from services.tracing import install_tracing
+
+    install_tracing(app, SERVICE_NAME, os.environ["SELF_HEALING_TRACE_PATH"])
+BENCHMARK_FAULT_FILE = os.getenv("SELF_HEALING_BENCHMARK_FAULT_FILE")
+BENCHMARK_INSTANCE = uuid4().hex if BENCHMARK_FAULT_FILE else None
+if BENCHMARK_INSTANCE:
+    Path(BENCHMARK_FAULT_FILE + ".instance").write_text(BENCHMARK_INSTANCE, encoding="ascii")
+benchmark_requests = 0
+benchmark_stuck = False
+
+
+async def benchmark_fault(request):
+    """Opt-in fault injection for the local benchmark process."""
+    global benchmark_requests, benchmark_stuck
+    if not BENCHMARK_FAULT_FILE or request.method != "POST":
+        return None
+    if request.url.path != "/payments":
+        return None
+    try:
+        fault = Path(BENCHMARK_FAULT_FILE).read_text(encoding="ascii").strip()
+    except FileNotFoundError:
+        fault = ""
+    if fault in {"stuck", f"stuck:{BENCHMARK_INSTANCE}"}:
+        benchmark_stuck = True
+    if fault.startswith("delay:"):
+        await asyncio.sleep(float(fault.split(":", 1)[1]))
+    if benchmark_stuck or fault == "outage" or (fault == "intermittent" and benchmark_requests % 3 == 0):
+        benchmark_requests += 1
+        return JSONResponse({"detail": "Benchmark fault"}, status_code=503)
+    benchmark_requests += 1
+    return None
 
 
 class PaymentCreate(BaseModel):
@@ -75,7 +114,9 @@ async def observe_requests(request, call_next):
     started = time.perf_counter()
     status = 500
     try:
-        response = await call_next(request)
+        response = await benchmark_fault(request)
+        if response is None:
+            response = await call_next(request)
         status = response.status_code
         return response
     finally:

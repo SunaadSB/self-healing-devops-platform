@@ -8,27 +8,35 @@ import argparse
 import csv
 import json
 import os
+import sqlite3
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Sequence
 
+if __package__:
+    from .recovery_state import RecoveryState
+else:
+    from recovery_state import RecoveryState
+
 ROOT = Path(__file__).resolve().parents[1]
-VENV_PYTHON = ROOT / ".venv" / "Scripts" / "python.exe"
-ML_PYTHON = ROOT / ".venv-ml" / "Scripts" / "python.exe"
+VENV_PYTHON = Path(os.getenv("SELF_HEALING_PYTHON", sys.executable))
+ML_PYTHON = Path(os.getenv("SELF_HEALING_ML_PYTHON", sys.executable))
 
 COLLECTOR = ROOT / "ml" / "collect_dataset.py"
 DETECTOR = ROOT / "ml" / "detect_anomalies_v2.py"
 DECISION_ENGINE = ROOT / "recovery" / "decision_engine.py"
-CONTROLLER = ROOT / "recovery" / "recovery_controller.py"
 
 DATASET = ROOT / "data" / "metrics_dataset_v2.csv"
 ANOMALY_REPORT = ROOT / "data" / "anomaly_report_v2.csv"
 RECOMMENDATIONS = ROOT / "data" / "recovery_recommendations_v2.csv"
 RUN_LOG = ROOT / "data" / "pipeline_runs.jsonl"
+RECOVERY_STATE = ROOT / "logs" / "pipeline_recovery.sqlite3"
 
 ALLOWED_SERVICES = {"user-service", "order-service", "payment-service"}
+RECOMMENDATION_MAX_AGE = timedelta(minutes=3)
+RECOVERY_COOLDOWN_SECONDS = 600
 
 
 def _run_stage(name: str, command: Sequence[str], env: dict[str, str]) -> dict:
@@ -38,7 +46,7 @@ def _run_stage(name: str, command: Sequence[str], env: dict[str, str]) -> dict:
     try:
         completed = subprocess.run(
             list(command), cwd=ROOT, env=env, text=True,
-            capture_output=True, check=False,
+            capture_output=True, check=False, timeout=300,
         )
         if completed.stdout:
             print(completed.stdout, end="" if completed.stdout.endswith("\n") else "\n")
@@ -57,7 +65,7 @@ def _run_stage(name: str, command: Sequence[str], env: dict[str, str]) -> dict:
         if completed.returncode != 0:
             result["error"] = f"Process exited with code {completed.returncode}"
         return result
-    except OSError as exc:
+    except (OSError, subprocess.TimeoutExpired) as exc:
         return {
             "stage": name, "status": "failed", "return_code": None,
             "started_at": started_at,
@@ -82,7 +90,8 @@ def _run_recovery(execute: bool, authorized: bool) -> list[dict]:
             "detail": str(exc),
         }]
 
-    seen = set()
+    now = datetime.now(timezone.utc)
+    fresh = {}
     for item in recommendations:
         service = (item.get("service") or "").strip()
         if service not in ALLOWED_SERVICES:
@@ -90,40 +99,72 @@ def _run_recovery(execute: bool, authorized: bool) -> list[dict]:
         if item.get("recommendation") != "review_recovery":
             continue
 
-        # Never execute twice for the same service in one pipeline run.
-        if service in seen:
+        try:
+            timestamp = datetime.fromisoformat(item.get("timestamp") or "")
+        except ValueError:
             continue
-        seen.add(service)
+        if timestamp.tzinfo is None or not now - RECOMMENDATION_MAX_AGE <= timestamp <= now:
+            continue
+        if service not in fresh or timestamp > fresh[service]:
+            fresh[service] = timestamp
 
+    if fresh and not authorized:
+        return [{"status": "failed", "reason": "explicit_authorization_required"}]
+    if not fresh:
+        return []
+    try:
+        state = RecoveryState(RECOVERY_STATE)
+    except (OSError, sqlite3.Error) as exc:
+        return [{"status": "failed", "reason": "recovery_state_unavailable", "detail": str(exc)}]
+    for service, timestamp in fresh.items():
+        now = datetime.now(timezone.utc)
+        if now - timestamp > RECOMMENDATION_MAX_AGE:
+            continue
+        metrics_key = "RECOVERY_" + service.upper().replace("-", "_") + "_METRICS_URL"
+        metrics_url = os.environ.get(metrics_key)
+        if not metrics_url:
+            results.append({"service": service, "status": "failed", "reason": "application_telemetry_not_configured"})
+            continue
+        try:
+            blocked = state.claim(service, timestamp.timestamp(), now.timestamp(), RECOVERY_COOLDOWN_SECONDS)
+        except sqlite3.Error as exc:
+            results.append({"service": service, "status": "failed", "reason": str(exc)})
+            continue
+        if blocked:
+            results.append({
+                "service": service, "reason": blocked,
+                "status": "failed" if blocked == "action_outcome_unknown" else "skipped",
+            })
+            continue
         command = [
-            str(VENV_PYTHON), str(CONTROLLER),
+            str(VENV_PYTHON), "-m", "recovery.recovery_controller",
             "--service", service,
             "--execute",
+            "--application-metrics-url", metrics_url,
         ]
         if authorized:
             command.append("--authorize")
 
         result = _run_stage(f"recovery:{service}", command, os.environ.copy())
         record = {"service": service, **result}
-        if result["status"] == "success":
-            try:
-                record["controller_result"] = json.loads(
-                    # Controller CLI emits its result as JSON on stdout.
-                    _last_json_line(result.get("_stdout", ""))
-                )
-            except (ValueError, json.JSONDecodeError):
-                pass
+        try:
+            response = json.loads(result.get("_stdout") or "")
+            if not isinstance(response, dict) or "status" not in response:
+                raise ValueError("Missing recovery status")
+            record["controller_result"] = response
+        except (ValueError, TypeError):
+            record.update(status="failed", reason="invalid_controller_response")
+        else:
+            if response["status"] != "recovered":
+                record["status"] = "failed"
+            if response["status"] in {"recovered", "rejected"}:
+                try:
+                    state.complete(service, timestamp.timestamp(), response["status"])
+                except sqlite3.Error as exc:
+                    record.update(status="failed", reason="recovery_state_not_recorded", detail=str(exc))
         results.append(record)
 
     return results
-
-
-def _last_json_line(value: str) -> str:
-    lines = [line.strip() for line in value.splitlines() if line.strip()]
-    for line in reversed(lines):
-        if line.startswith("{") and line.endswith("}"):
-            return line
-    raise ValueError("No JSON object in controller output")
 
 
 def run_pipeline(
@@ -195,7 +236,7 @@ def _finish(
     execute_recovery = execute_recovery or bool(metadata.get("execute_recovery", False))
     result = {
         "run_id": run_id,
-        "status": "success" if all(s["status"] == "success" for s in stages) else "failed",
+        "status": "success" if all(s["status"] in {"success", "skipped"} for s in stages + results) else "failed",
         "mode": "automatic" if execute_recovery else "advisory_only",
         "started_at": started_at,
         "completed_at": datetime.now(timezone.utc).isoformat(),
@@ -206,8 +247,14 @@ def _finish(
             "recommendations": str(RECOMMENDATIONS),
         },
         "recovery_actions_executed": sum(
+            1 for item in results if item.get("controller_result", {}).get("restart_accepted") is True
+        ),
+        "recovery_actions_attempted": sum(
+            1 for item in results if item.get("controller_result", {}).get("restart_attempted") is True
+        ),
+        "verified_recoveries": sum(
             1 for item in results
-            if item.get("controller_result", {}).get("status") == "recovered"
+            if item.get("controller_result", {}).get("recovery_verified") is True
         ),
         "recovery_results": results,
     }
